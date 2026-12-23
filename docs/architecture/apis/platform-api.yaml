@@ -3,7 +3,7 @@ info:
   title: T-Delivery · Региональная платформа
   version: 1.0.0
   description: |
-    Внутренний API. Адреса и подпись в примерах учебные.
+    Внутренний API. В примерах используются фиктивные адреса и подпись.
     Шлюз и балансировщик используют mTLS. Оператор входит через OAuth 2.0
     с PKCE и MFA. Сервис проверяет его доступ к конкретному рынку и городу.
 servers:
@@ -203,7 +203,7 @@ components:
     MarketId:
       type: string
       enum: [RU, KZ, AE, TZ, LM]
-      description: LM обозначает учебный рынок Ламбари.
+      description: LM — внутренний код рынка Ламбари.
     CityId:
       type: string
       pattern: '^[a-z0-9][a-z0-9-]{0,62}$'

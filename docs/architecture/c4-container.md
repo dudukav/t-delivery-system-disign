@@ -2,7 +2,7 @@
 
 [Контекст](c4-context.md) → **Контейнеры** → [Компоненты](c4-component.md)
 
-Контейнер здесь — отдельно развёртываемое приложение или хранилище. На первой схеме видно, от чего зависит ответ клиенту. На второй — кто продолжит работу после ответа. Схема размещения в конце показывает, как пережить потерю площадки.
+Целевая схема после [поэтапного переноса](../operations/reliability.md). Django Core отвечает за оформление заказа и меню. Поиск, трекинг и HTTP-интерфейсы Payment и Matching используют [FastAPI](../adr/004-http-services.md). Фоновые процессы читают сообщения независимо от HTTP.
 
 **Легенда.** Рамка отделяет региональную платформу. Прямоугольник обозначает приложение, цилиндр — хранилище или брокер. Сплошная стрелка идёт от инициатора запроса к получателю. Пунктир показывает направление сообщения. Повторяющееся имя на схемах обозначает один контейнер.
 
@@ -14,15 +14,15 @@ flowchart LR
     PSP["Платёжный провайдер"] -->|"HTTPS · webhook"| LB
     subgraph Market["T-Delivery · домашний рынок"]
         LB["WAF и балансировщик L7"] -->|"HTTPS / WSS"| GW["API Gateway"]
-        LB -->|"HTTPS · отдельный вход"| Pay["Payment"]
+        LB -->|"HTTPS · отдельный вход"| Pay["Payment<br/>FastAPI"]
         Pay -->|"SQL · деньги"| PayDB[("PostgreSQL Payment")]
         GW -->|"HTTPS · заказ, меню"| Core["Django Core"]
         Core -->|"SQL · транзакция"| CoreDB[("PostgreSQL Core")]
-        GW -->|"HTTPS · поиск"| Search["Catalog Search"]
+        GW -->|"HTTPS · поиск"| Search["Catalog Search<br/>FastAPI"]
         Search -->|"HTTPS · фильтры"| Index[("OpenSearch")]
-        GW -->|"HTTPS · назначение"| Match["Matching"]
+        GW -->|"HTTPS · назначение"| Match["Matching<br/>FastAPI"]
         Match -->|"SQL · слоты"| MatchDB[("PostgreSQL Matching")]
-        GW -->|"HTTPS / WSS · GPS"| Track["Tracking"]
+        GW -->|"HTTPS / WSS · GPS"| Track["Tracking<br/>FastAPI"]
         Track -->|"RESP · позиция"| Cache[("Redis · геоданные")]
     end
     Track -->|"HTTPS · маршрут"| Map["Карты"]

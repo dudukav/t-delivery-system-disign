@@ -74,7 +74,7 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE = 'P1003';
     END IF;
-    -- Учебный фрагмент до решения ресторана. Событие и права проверяет Core.
+    -- Переходы до решения ресторана. Событие и права проверяет Core.
     IF NOT ((old_status = 'PAYMENT_PENDING' AND new_status IN ('RESTAURANT_PENDING','CANCELED'))
         OR (old_status = 'RESTAURANT_PENDING' AND new_status IN ('ACCEPTED_AWAITING_CAPTURE','CANCELED'))) THEN
         RAISE EXCEPTION 'TRANSITION_CONFLICT' USING ERRCODE = 'P1006';
@@ -95,6 +95,7 @@ CREATE SCHEMA payment;
 CREATE TABLE payment.inbox (
     consumer text NOT NULL,
     event_id uuid NOT NULL,
+    operation_id text NOT NULL,
     PRIMARY KEY (consumer, event_id)
 );
 CREATE TABLE payment.webhooks (
@@ -151,6 +152,25 @@ BEGIN
         RAISE EXCEPTION 'BALANCE_CONFLICT' USING ERRCODE = 'P1005';
     END IF;
     RETURN true;
+END $$;
+
+-- Доставка события может повториться. Подтверждать брокеру только после COMMIT.
+-- Ключ операции защищает и от того же запроса с новым идентификатором события.
+CREATE FUNCTION payment.accept_command(eid uuid, op text, id uuid, action text,
+                                       amount bigint, curr text)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO payment.inbox (consumer, event_id, operation_id)
+        VALUES ('payment', eid, op) ON CONFLICT DO NOTHING;
+    IF NOT FOUND AND NOT EXISTS (
+        SELECT FROM payment.inbox
+        WHERE consumer = 'payment' AND event_id = eid AND operation_id = op
+    ) THEN
+        RAISE EXCEPTION 'EVENT_CONFLICT' USING ERRCODE = 'P1009';
+    END IF;
+    -- Для известной операции reserve сверяет сумму, валюту, вид и заказ.
+    -- Исключение откатывает в том числе вставку в inbox.
+    RETURN payment.reserve(op, id, action, amount, curr);
 END $$;
 
 -- Только для подтверждённого исхода. Тайм-аут не равен отказу.

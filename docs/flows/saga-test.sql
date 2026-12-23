@@ -1,4 +1,4 @@
--- Запуск после saga.sql в пустой тестовой базе. Оба опыта откатывают свои строки.
+-- Запуск после saga.sql в пустой тестовой базе. Каждый из трёх тестов откатывает свои изменения.
 BEGIN;
 SET LOCAL plpgsql.check_asserts = on;
 DO $$
@@ -62,16 +62,34 @@ DECLARE
     e uuid := gen_random_uuid();
 BEGIN
     INSERT INTO payment.balances (order_id, currency, due_minor) VALUES (o, 'RUB', 1000);
-    INSERT INTO payment.inbox VALUES ('payment', e);
-    INSERT INTO payment.inbox VALUES ('payment', e) ON CONFLICT DO NOTHING;
-    ASSERT NOT FOUND;
-    INSERT INTO payment.inbox VALUES ('audit', e);
+    INSERT INTO payment.inbox VALUES ('audit', e, 'c1');
+    BEGIN
+        PERFORM payment.accept_command(e, 'c1', o, 'capture', 1001, 'RUB');
+        RAISE EXCEPTION 'Списание сверх суммы заказа прошло';
+    EXCEPTION WHEN SQLSTATE 'P1005' THEN NULL;
+    END;
+    ASSERT NOT EXISTS (SELECT FROM payment.inbox WHERE consumer = 'payment');
+    ASSERT NOT EXISTS (SELECT FROM payment.operations WHERE operation_id = 'c1');
+    ASSERT payment.accept_command(e, 'c1', o, 'capture', 1000, 'RUB');
+    ASSERT NOT payment.accept_command(e, 'c1', o, 'capture', 1000, 'RUB');
+    ASSERT NOT payment.accept_command(gen_random_uuid(), 'c1', o, 'capture', 1000, 'RUB');
+    BEGIN
+        PERFORM payment.accept_command(e, 'another', o, 'capture', 1000, 'RUB');
+        RAISE EXCEPTION 'Подмена операции в повторном событии';
+    EXCEPTION WHEN SQLSTATE 'P1009' THEN NULL;
+    END;
+    BEGIN
+        PERFORM payment.accept_command(e, 'c1', o, 'capture', 900, 'RUB');
+        RAISE EXCEPTION 'Подмена суммы в повторном событии';
+    EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+    END;
+    ASSERT (SELECT count(*) FROM payment.inbox WHERE consumer = 'payment') = 2;
+    ASSERT (SELECT count(*) FROM payment.operations WHERE order_id = o) = 1;
     INSERT INTO payment.webhooks VALUES ('RU', 'bank', 'event1', '{}');
     INSERT INTO payment.webhooks VALUES ('RU', 'bank', 'event1', '{}') ON CONFLICT DO NOTHING;
     ASSERT NOT FOUND;
     INSERT INTO payment.webhooks VALUES ('RU', 'bank2', 'event1', '{}');
 
-    ASSERT payment.reserve('c1', o, 'capture', 1000, 'RUB');
     ASSERT NOT payment.reserve('c1', o, 'capture', 1000, 'RUB');
     BEGIN
         PERFORM payment.reserve('c-new', o, 'capture', 1000, 'RUB');
