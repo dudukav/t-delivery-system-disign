@@ -1,0 +1,117 @@
+"""Запуск из корня: python3 -B docs/capacity/test_model.py."""
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from model import read_scenario, Inputs, app_cpu, forecast, per_zone
+
+
+class Capacity(unittest.TestCase):
+    def test_orders_and_effects(self):
+        r = forecast(5_000_000)
+        self.assertAlmostEqual(r["peak"], 5_000_000 / 21_600)
+        self.assertAlmostEqual(r["attempts"], 5_750_000 / 21_600)
+        self.assertAlmostEqual(r["psp"], 7_200_000 / 21_600)
+        self.assertAlmostEqual(r["loyalty"], 4_000_000 / 21_600)
+        self.assertEqual(r["events_day"], 60_000_000)
+        self.assertEqual(r["unique_with_reserve"], 301)
+        self.assertAlmostEqual(r["campaign_messages"], 60_000_000 / 864)
+        self.assertAlmostEqual(r["campaign_with_repeats"], 5_750_000 / 864)
+        self.assertAlmostEqual(r["campaign_psp"], 7_200_000 / 864)
+        self.assertAlmostEqual(r["campaign_search"], 75_000_000 / 864)
+        self.assertAlmostEqual(r["campaign_search_min_hit"], .85024)
+        self.assertEqual(forecast(1000)["campaign_search_min_hit"], 0)
+        self.assertAlmostEqual(r["recovery_per_s"] * 120, r["events"] * 180)
+
+    def test_storage_and_traffic(self):
+        r = forecast(5_000_000)
+        self.assertAlmostEqual(r["primary_gb"], 900 + 216 + 120.96)
+        self.assertAlmostEqual(r["provisioned_gb"], 6597.12)
+        self.assertAlmostEqual(r["kafka_gb"], 518.4)
+        self.assertAlmostEqual(r["wal_gb_day"], 238.56)
+        self.assertAlmostEqual(r["kafka_total_mb_s"], 240_000 / 21_600)
+        self.assertAlmostEqual(r["wal_link_mb_s"], 238_560 / 21_600)
+        self.assertAlmostEqual(r["wal_backlog_120s_mb"], 1325 + 1 / 3)
+        self.assertAlmostEqual(r["wal_catchup_120s_mbit_s"] / 8 * 120,
+                               r["wal_backlog_120s_mb"] + r["wal_link_mb_s"] * 120)
+        self.assertAlmostEqual(r["api_mb_s"], 83_000 / 21_600)
+        self.assertAlmostEqual(r["redis_gb"], 35 / 12)
+
+    def test_retries_are_not_more_orders(self):
+        a, b = forecast(1_500_000), forecast(1_500_000, Inputs(repeat=1))
+        self.assertGreater(b["attempts"], a["attempts"])
+        for k in ("events", "psp", "loyalty", "primary_gb"):
+            self.assertEqual(a[k], b[k])
+        # 301 новое оформление и 149 повторов. Запас уже в самом потоке.
+        x = Inputs()
+        cpu = app_cpu(301, 450, x)
+        self.assertAlmostEqual(cpu, 14.436)
+        self.assertEqual(per_zone(cpu, x), 8)
+        self.assertEqual(per_zone(cpu, Inputs(hot_market=.8)), 10)
+
+    def test_local_mix_and_skew(self):
+        self.assertAlmostEqual(forecast(21_600, Inputs(online=.75, captures=.05))["psp"], .84)
+        self.assertEqual(forecast(5_000_000)["market_api_vcpu"], 21)
+        self.assertEqual(forecast(5_000_000, Inputs(hot_market=.8))["market_api_vcpu"], 30)
+        self.assertGreater(forecast(5_000_000)["slots_per_courier"], 3)
+        self.assertLess(forecast(3_000_000)["slots_per_courier"], 3)
+
+    def test_sensitivity(self):
+        r = forecast(5_000_000, Inputs(messages=18))
+        self.assertAlmostEqual(r["kafka_gb"], 777.6)
+        self.assertAlmostEqual(forecast(5_000_000, Inputs(copies=3))["provisioned_gb"], 4947.84)
+        for k in ("events", "psp", "loyalty", "primary_gb", "api_mb_s", "redis_gb"):
+            self.assertAlmostEqual(forecast(3_000_000)[k], 2 * forecast(1_500_000)[k])
+
+    def test_profile(self):
+        params = read_scenario(Path(__file__).with_name("scenario.json"))
+        r = forecast(5_000_000, Inputs(**params))
+        self.assertAlmostEqual(r["deliveries"], 5_000_000 * 18 * 2.5 / 21_600)
+        self.assertAlmostEqual(r["psp"], 5_000_000 * .86 / 21_600)
+        self.assertAlmostEqual(r["kafka_gb"], 972)
+        self.assertAlmostEqual(r["provisioned_gb"], 8169.6)
+        self.assertEqual(r["couriers_needed"], 55556)
+        self.assertEqual(r["gps_per_s"], 10000)
+        self.assertEqual(r["overload_cpu_zone"], 10)
+
+    def test_independent_retention(self):
+        base = forecast(5_000_000)
+        longer = forecast(5_000_000, Inputs(broker_days=6))
+        self.assertAlmostEqual(longer["kafka_gb"], 2 * base["kafka_gb"])
+        self.assertEqual(longer["primary_gb"], base["primary_gb"])
+        pg = forecast(5_000_000, Inputs(outbox_days=4))
+        self.assertAlmostEqual(pg["primary_gb"] - base["primary_gb"], 72)
+        self.assertEqual(pg["kafka_gb"], base["kafka_gb"])
+
+    def test_api_size_and_recovery(self):
+        x = forecast(21600, Inputs(checkout_bytes=6000, status_bytes=500))
+        self.assertAlmostEqual(x["api_mb_s"], (1.15 * 6000 + 6 * 500) / 1e6)
+        self.assertEqual(x["recovery_deliveries"], 36)
+        self.assertAlmostEqual(x["courier_capacity"], 150000 / 900)
+        self.assertEqual(forecast(5_000_000)["overload_cpu_zone"], 8)
+        self.assertEqual(forecast(5_000_000)["couriers_needed"], 69445)
+
+    def test_invalid_profiles(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.json"
+            for text in ('[]', '{"typo":1}', '{"reads":3,"reads":4}', '{"repeat":NaN}',
+                         '{"hot_days":1.5}', '{"peak":true}', '{"gps_seconds":0}',
+                         '{"couriers":"50000"}', '{"checkout_bytes":null}'):
+                path.write_text(text)
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    Inputs(**read_scenario(path))
+        with self.assertRaises(ValueError):
+            forecast(True)
+
+    def test_invalid_load(self):
+        for args in (dict(peak=0), dict(online=.25), dict(copies=0),
+                     dict(loyalty=1.1), dict(repeat=-1), dict(peak=float("nan"))):
+            with self.assertRaises(ValueError):
+                Inputs(**args)
+        with self.assertRaises(ValueError):
+            forecast(0)
+        with self.assertRaises(ValueError):
+            app_cpu(301, 300, Inputs())
+
+
+if __name__ == "__main__":
+    unittest.main()
