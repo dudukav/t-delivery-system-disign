@@ -116,6 +116,10 @@ def forecast(daily, x=Inputs()):
     cpu = app_cpu(peak, attempts, x)
     wal_peak = wal * 1000 * x.peak / 86400
     campaign = avg * 100
+    # Верхняя граница при полном приёме. Входной пик длится 15 минут.
+    campaign_attempts = campaign * (1 + x.repeat)
+    campaign_cpu = app_cpu(campaign, campaign_attempts, x)
+    campaign_orders = campaign * 900
     stress_unique = ceil(peak * 1.3)
     stress_attempts = stress_unique + 149
     return dict(
@@ -125,7 +129,17 @@ def forecast(daily, x=Inputs()):
         events=events, deliveries=events * x.fanout,
         backlog_60s=events * 60, recovery_per_s=events * 1.5,
         campaign=campaign, campaign_messages=campaign * x.messages,
-        campaign_with_repeats=campaign * (1 + x.repeat),
+        campaign_with_repeats=campaign_attempts,
+        campaign_orders_15m=campaign_orders,
+        campaign_kafka_gb_15m=campaign_orders * x.messages * x.message_bytes
+                              * x.kafka_replicas * 1.2 / 1e9,
+        campaign_api_mb_s=(campaign_attempts * x.checkout_bytes
+                           + campaign * x.reads * x.status_bytes) / 1e6,
+        campaign_cpu_busy=campaign_cpu,
+        # Весь всплеск в одном городе. После отказа зоны остаётся две из трёх.
+        campaign_vcpu_zone=ceil(campaign_cpu / (2 * .60)),
+        campaign_couriers=ceil(campaign * min(x.slot_minutes * 60, 900) / x.batch),
+        campaign_wal_mbit_s=wal * 1000 * 8 * 100 / 86400,
         campaign_psp=campaign * (x.online + x.captures + x.refunds + x.psp_checks),
         campaign_search=campaign * x.search_ratio,
         campaign_search_min_hit=max(0, 1 - x.search_limit / (campaign * x.search_ratio)),

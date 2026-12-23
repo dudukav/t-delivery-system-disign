@@ -22,6 +22,21 @@ class Capacity(unittest.TestCase):
         self.assertEqual(forecast(1000)["campaign_search_min_hit"], 0)
         self.assertAlmostEqual(r["recovery_per_s"] * 120, r["events"] * 180)
 
+    def test_campaign_full_admission(self):
+        r = forecast(5_000_000)
+        self.assertAlmostEqual(r["campaign_orders_15m"], 5_000_000 * 100 / 96)
+        self.assertAlmostEqual(r["campaign_kafka_gb_15m"], 180)
+        self.assertAlmostEqual(r["campaign_api_mb_s"], r["api_mb_s"] * 25)
+        self.assertAlmostEqual(r["campaign_cpu_busy"], r["vcpu_busy"] * 25)
+        self.assertEqual(r["campaign_vcpu_zone"], 218)
+        self.assertEqual(r["campaign_couriers"], 1_736_112)
+        self.assertAlmostEqual(r["campaign_wal_mbit_s"], r["wal_link_mb_s"] * 8 * 25)
+        skew = forecast(5_000_000, Inputs(hot_market=.8, peak=2, slot_minutes=30))
+        for name in ("campaign_cpu_busy", "campaign_vcpu_zone", "campaign_couriers"):
+            self.assertEqual(skew[name], r[name])
+        fast = forecast(5_000_000, Inputs(slot_minutes=6))
+        self.assertEqual(fast["campaign_couriers"], 694445)
+
     def test_storage_and_traffic(self):
         r = forecast(5_000_000)
         self.assertAlmostEqual(r["primary_gb"], 900 + 216 + 120.96)
