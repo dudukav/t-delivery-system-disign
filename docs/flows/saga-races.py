@@ -60,7 +60,11 @@ if __name__ == '__main__':
     other = str(uuid.uuid4())
     sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{other}','RUB',1000)")
     args = f"'web-{k}','{other}','capture',1000,'RUB'"
-    sql(f"SELECT payment.reserve({args})")
+    command = f"payment.accept_command('{uuid.uuid4()}',{args})"
+    assert race(command, command) == ('t', 'f')
+    assert sql(f"SELECT count(*) FROM payment.inbox WHERE operation_id='web-{k}'") == '1'
+    assert sql(f"SELECT count(*) FROM payment.operations WHERE order_id='{other}'") == '1'
+    print('PASS concurrent command, inbox and reservation')
     event = f"payment.receive_result('RU','bank','{k}',{args},true)"
     assert race(event, event) == ('t', 'f')
     assert sql(f"SELECT count(*) FROM payment.result_outbox WHERE stream_id='{other}'") == '1'
