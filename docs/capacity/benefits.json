@@ -1,0 +1,9 @@
+{
+  "loyalty": 0.4,
+  "revisions": 0.05,
+  "cashback": 0.7,
+  "referrals": 0.02,
+  "reversals": 0.03,
+  "coupon_share": 0.2,
+  "cache_hit": 0.9
+}
