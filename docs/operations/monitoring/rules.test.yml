@@ -342,6 +342,8 @@ tests:
   # После включения позиция с временем из будущего не подтверждает готовность.
   - interval: 1m
     input_series:
+      - series: 'td_dr_inventory{market="RU",shard="s",database="core"}'
+        values: '1+0x3'
       - series: 'td_dr_expected{market="RU",shard="s",database="core"}'
         values: '0 1 1 1'
       - series: 'td_dr_lag_seconds{market="RU",shard="s",database="core"}'
@@ -380,3 +382,145 @@ tests:
           - exp_labels: {market: RU, slo: platform, journey: checkout, severity: critical, team: sre}
             exp_annotations: {summary: 'Нет двух успешных проверок для RU / checkout'}
       - {eval_time: 2m, alertname: TDProbeFailed, exp_alerts: []}
+
+  - name: Город передаёт время на час вперёд
+    interval: 1m
+    input_series:
+      - series: 'td_city_enabled{market="TZ",city="a"}'
+        values: '1+0x8'
+      - series: 'td_city_heartbeat_timestamp_seconds{market="TZ",city="a"}'
+        values: '0 3660 3720 3780 240+60x4'
+      - series: 'td_orders_created_total{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_orders_final_total{market="TZ",city="a",outcome="canceled"}'
+        values: '0+0x8'
+      - series: 'td_orders_final_total{market="TZ",city="a",outcome="delivered"}'
+        values: '0+0x8'
+      - series: 'td_initial_eta_seconds_count{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_initial_eta_seconds_sum{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_delivery_seconds_count{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_delivery_seconds_sum{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_cancel_baseline_ratio{market="TZ",city="a"}'
+        values: '0.1+0x8'
+      - series: 'td_eta_baseline_seconds{market="TZ",city="a"}'
+        values: '1800+0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TDCityDataMissing
+        exp_alerts:
+          - exp_labels: {market: TZ, city: a, severity: warning, team: sre}
+            exp_annotations:
+              summary: 'Неполные данные города a на рынке TZ'
+      - eval_time: 6m
+        alertname: TDCityDataMissing
+        exp_alerts: []
+
+  - name: SLI оформления заказа передаёт время на час вперёд
+    interval: 1m
+    input_series:
+      - series: 'td_sli_expected{market="TZ",slo="platform",journey="checkout"}'
+        values: '1+0x6'
+      - series: 'td_sli_heartbeat_timestamp_seconds{market="TZ",slo="platform",journey="checkout"}'
+        values: '0 3660 3720 3780 240+60x2'
+      - series: 'td_sli_total{market="TZ",slo="platform",journey="checkout",result="good"}'
+        values: '0+10x6'
+      - series: 'td_sli_total{market="TZ",slo="platform",journey="checkout",result="bad"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TDSliMissing
+        exp_alerts:
+          - exp_labels: {market: TZ, slo: platform, journey: checkout, severity: critical, team: sre}
+            exp_annotations: {summary: 'Пропали данные SLI для TZ / checkout'}
+      - {eval_time: 6m, alertname: TDSliMissing, exp_alerts: []}
+
+  - name: Пропали сведения о резерве платежей, резерв основной базы виден
+    interval: 1m
+    input_series:
+      - series: 'td_dr_inventory{market="RU",shard="a",database="payment"}'
+        values: '1+0x5'
+      - series: 'td_dr_inventory{market="RU",shard="a",database="core"}'
+        values: '1+0x5'
+      - series: 'td_dr_expected{market="RU",shard="a",database="payment"}'
+        values: '1 1 stale _ _ _'
+      - series: 'td_dr_expected{market="RU",shard="a",database="core"}'
+        values: '1+0x5'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="payment"}'
+        values: '0 0 stale _ _ _'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="core"}'
+        values: '0+0x5'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="a",database="payment"}'
+        values: '0 60 stale _ _ _'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="a",database="core"}'
+        values: '0+60x5'
+      - series: 'td_sli_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x5'
+      - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x5'
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1+0x5'
+      - series: 'td_city_expected{market="RU",city="kzn"}'
+        values: '1+0x5'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: TDReplicaUnknown, exp_alerts: []}
+      - eval_time: 5m
+        alertname: TDReplicaUnknown
+        exp_alerts:
+          - exp_labels: {market: RU, shard: a, database: payment, severity: critical, team: sre}
+            exp_annotations: {summary: 'Нет свежей позиции резерва payment на шарде a'}
+      - {eval_time: 5m, alertname: TDSliInventoryMissing, exp_alerts: []}
+      - eval_time: 5m
+        alertname: TDReplicaInventoryMissing
+        exp_alerts: &missing_payment
+          - exp_labels: {market: RU, shard: a, database: payment, severity: critical, team: sre}
+            exp_annotations: {summary: 'Списки реплик расходятся для payment на шарде a'}
+
+  - name: При свежей позиции различаем потерю строки в каждом списке и явное отключение
+    interval: 1m
+    input_series:
+      - series: 'td_dr_inventory{market="RU",shard="a",database="payment"}'
+        values: '1 1 1 1 1 stale _ 1 1 1'
+      - series: 'td_dr_expected{market="RU",shard="a",database="payment"}'
+        values: '1 stale _ 1 1 1 1 1 0 0'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="payment"}'
+        values: '0+0x7 stale _'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="a",database="payment"}'
+        values: '0+60x7 stale _'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: TDReplicaInventoryMissing, exp_alerts: []}
+      - {eval_time: 2m, alertname: TDReplicaInventoryMissing, exp_alerts: *missing_payment}
+      - {eval_time: 2m, alertname: TDReplicaUnknown, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDReplicaInventoryMissing, exp_alerts: []}
+      - {eval_time: 6m, alertname: TDReplicaInventoryMissing, exp_alerts: *missing_payment}
+      - {eval_time: 6m, alertname: TDReplicaUnknown, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDReplicaInventoryMissing, exp_alerts: []}
+      - {eval_time: 9m, alertname: TDReplicaInventoryMissing, exp_alerts: []}
+      - {eval_time: 9m, alertname: TDReplicaUnknown, exp_alerts: []}
+
+  - name: Потеря всего плана размещения при доступном справочнике
+    interval: 1m
+    input_series:
+      - series: 'td_dr_inventory{market="RU",shard="a",database="core"}'
+        values: '1 stale _ _ 1'
+      - series: 'td_dr_expected{market="RU",shard="a",database="core"}'
+        values: '1+0x4'
+      - series: 'td_sli_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x4'
+      - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x4'
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1+0x4'
+      - series: 'td_city_expected{market="RU",city="kzn"}'
+        values: '1+0x4'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: TDSliInventoryMissing, exp_alerts: []}
+      - eval_time: 3m
+        alertname: TDSliInventoryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, team: sre}
+            exp_annotations: {summary: 'Недоступен справочник обязательных сигналов'}
+      - {eval_time: 4m, alertname: TDSliInventoryMissing, exp_alerts: []}
