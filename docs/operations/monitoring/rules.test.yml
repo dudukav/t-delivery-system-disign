@@ -459,6 +459,10 @@ tests:
         values: '0+60x5'
       - series: 'td_sli_expected{market="RU",slo="platform",journey="checkout"}'
         values: '1+0x5'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="sli"}'
+        values: '1+0x5'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="probe"}'
+        values: '1+0x5'
       - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
         values: '1+0x5'
       - series: 'td_city_enabled{market="RU",city="kzn"}'
@@ -501,26 +505,181 @@ tests:
       - {eval_time: 9m, alertname: TDReplicaInventoryMissing, exp_alerts: []}
       - {eval_time: 9m, alertname: TDReplicaUnknown, exp_alerts: []}
 
-  - name: Потеря всего плана размещения при доступном справочнике
+  - name: По очереди пропадают план размещения и план проверок
     interval: 1m
     input_series:
       - series: 'td_dr_inventory{market="RU",shard="a",database="core"}'
-        values: '1 stale _ _ 1'
+        values: '1 stale _ _ 1+0x4'
       - series: 'td_dr_expected{market="RU",shard="a",database="core"}'
-        values: '1+0x4'
+        values: '1+0x8'
       - series: 'td_sli_expected{market="RU",slo="platform",journey="checkout"}'
-        values: '1+0x4'
+        values: '1+0x8'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="sli"}'
+        values: '1+0x4 stale _ _ 1'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="probe"}'
+        values: '1+0x4 stale _ _ 1'
       - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
-        values: '1+0x4'
+        values: '1+0x8'
       - series: 'td_city_enabled{market="RU",city="kzn"}'
-        values: '1+0x4'
+        values: '1+0x8'
       - series: 'td_city_expected{market="RU",city="kzn"}'
-        values: '1+0x4'
+        values: '1+0x8'
     alert_rule_test:
       - {eval_time: 2m, alertname: TDSliInventoryMissing, exp_alerts: []}
       - eval_time: 3m
         alertname: TDSliInventoryMissing
-        exp_alerts:
+        exp_alerts: &inventory_missing
           - exp_labels: {severity: critical, team: sre}
             exp_annotations: {summary: 'Недоступен справочник обязательных сигналов'}
       - {eval_time: 4m, alertname: TDSliInventoryMissing, exp_alerts: []}
+      - {eval_time: 6m, alertname: TDSliInventoryMissing, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDSliInventoryMissing, exp_alerts: *inventory_missing}
+      - {eval_time: 8m, alertname: TDSliInventoryMissing, exp_alerts: []}
+
+  - name: Потеря оплаты вместе с обеими строками справочника при работающем оформлении
+    interval: 1m
+    input_series:
+      - series: 'td_city_expected{market="RU",city="kzn"}'
+        values: '1+0x7'
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1+0x7'
+      - series: 'td_dr_expected{market="RU",shard="a",database="core"}'
+        values: '1+0x7'
+      - series: 'td_dr_inventory{market="RU",shard="a",database="core"}'
+        values: '1+0x7'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="sli"}'
+        values: '1+0x7'
+      - series: 'td_journey_inventory{market="RU",slo="platform",journey="checkout",kind="probe"}'
+        values: '1+0x7'
+      - series: 'td_sli_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x7'
+      - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x7'
+      - series: 'td_sli_heartbeat_timestamp_seconds{market="RU",slo="platform",journey="checkout"}'
+        values: '0+60x7'
+      - series: 'td_sli_total{market="RU",slo="platform",journey="checkout",result="good"}'
+        values: '0+1x7'
+      - series: 'td_sli_total{market="RU",slo="platform",journey="checkout",result="bad"}'
+        values: '0+0x7'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="checkout",observer="a"}'
+        values: '1+0x7'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="checkout",observer="b"}'
+        values: '1+0x7'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="checkout",observer="a"}'
+        values: '0+60x7'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="checkout",observer="b"}'
+        values: '0+60x7'
+      - series: 'td_journey_inventory{market="RU",slo="payment",journey="collect",kind="sli",job="external"}'
+        values: '1+0x7'
+      - series: 'td_journey_inventory{market="RU",slo="payment",journey="collect",kind="probe",job="external"}'
+        values: '1+0x7'
+      - series: 'td_sli_expected{market="RU",slo="payment",journey="collect",job="regional"}'
+        values: '1 stale _ _ _ _ _ 1'
+      - series: 'td_probe_expected{market="RU",slo="payment",journey="collect",job="regional"}'
+        values: '1 stale _ _ _ _ _ 1'
+      - series: 'td_sli_heartbeat_timestamp_seconds{market="RU",slo="payment",journey="collect"}'
+        values: '0 stale _ _ _ _ _ 420'
+      - series: 'td_sli_total{market="RU",slo="payment",journey="collect",result="good"}'
+        values: '1 stale _ _ _ _ _ 2'
+      - series: 'td_sli_total{market="RU",slo="payment",journey="collect",result="bad"}'
+        values: '0 stale _ _ _ _ _ 0'
+      - series: 'td_probe_ok{market="RU",slo="payment",journey="collect",observer="a"}'
+        values: '1 stale _ _ _ _ _ 1'
+      - series: 'td_probe_ok{market="RU",slo="payment",journey="collect",observer="b"}'
+        values: '1 stale _ _ _ _ _ 1'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="payment",journey="collect",observer="a"}'
+        values: '0 stale _ _ _ _ _ 420'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="payment",journey="collect",observer="b"}'
+        values: '0 stale _ _ _ _ _ 420'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: TDJourneyInventoryMismatch, exp_alerts: []}
+      - {eval_time: 6m, alertname: TDSliInventoryMissing, exp_alerts: []}
+      - eval_time: 6m
+        alertname: TDJourneyInventoryMismatch
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: collect, kind: sli, severity: critical, team: sre}
+            exp_annotations: {summary: 'План и справочник расходятся для RU / collect / sli'}
+          - exp_labels: {market: RU, slo: payment, journey: collect, kind: probe, severity: critical, team: sre}
+            exp_annotations: {summary: 'План и справочник расходятся для RU / collect / probe'}
+      - eval_time: 6m
+        alertname: TDSliMissing
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: collect, severity: critical, team: sre}
+            exp_annotations: {summary: 'Пропали данные SLI для RU / collect'}
+      - eval_time: 6m
+        alertname: TDProbeFailed
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: collect, severity: critical, team: sre}
+            exp_annotations: {summary: 'Нет двух успешных проверок для RU / collect'}
+      - {eval_time: 7m, alertname: TDJourneyInventoryMismatch, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDSliMissing, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDProbeFailed, exp_alerts: []}
+
+  - name: Для выплат проверяем только счётчики, а план и справочник могут отказать по очереди
+    interval: 1m
+    input_series:
+      - series: 'td_journey_inventory{market="RU",slo="payment",journey="payout",kind="sli"}'
+        values: '1 stale _ 1 1 1 0 0'
+      - series: 'td_sli_expected{market="RU",slo="payment",journey="payout"}'
+        values: '1 1 1 1 0 0 0 0'
+      - series: 'td_sli_total{market="RU",slo="payment",journey="payout",result="good"}'
+        values: '0+0x2 stale _ _ _ _'
+      - series: 'td_sli_total{market="RU",slo="payment",journey="payout",result="bad"}'
+        values: '0+0x2 stale _ _ _ _'
+      - series: 'td_sli_heartbeat_timestamp_seconds{market="RU",slo="payment",journey="payout"}'
+        values: '0+60x2 stale _ _ _ _'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TDJourneyInventoryMismatch
+        exp_alerts: &payout_mismatch
+          - exp_labels: {market: RU, slo: payment, journey: payout, kind: sli, severity: critical, team: sre}
+            exp_annotations: {summary: 'План и справочник расходятся для RU / payout / sli'}
+      - {eval_time: 2m, alertname: TDSliMissing, exp_alerts: []}
+      - {eval_time: 2m, alertname: TDProbeFailed, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDJourneyInventoryMismatch, exp_alerts: []}
+      - {eval_time: 5m, alertname: TDJourneyInventoryMismatch, exp_alerts: *payout_mismatch}
+      - eval_time: 5m
+        alertname: TDSliMissing
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: payout, severity: critical, team: sre}
+            exp_annotations: {summary: 'Пропали данные SLI для RU / payout'}
+      - {eval_time: 5m, alertname: TDProbeFailed, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDJourneyInventoryMismatch, exp_alerts: []}
+      - {eval_time: 7m, alertname: TDSliMissing, exp_alerts: []}
+
+  - name: Пробы другого рынка и два экземпляра одного наблюдателя не дают кворума
+    interval: 1m
+    input_series:
+      - series: 'td_probe_expected{market="RU",slo="payment",journey="collect"}'
+        values: '1+0x3'
+      - series: 'td_journey_inventory{market="RU",slo="payment",journey="collect",kind="probe"}'
+        values: '1 stale _ 1'
+      - series: 'td_probe_ok{market="RU",slo="payment",journey="collect",observer="a",instance="1"}'
+        values: '1+0x3'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="payment",journey="collect",observer="a",instance="1"}'
+        values: '0+60x3'
+      - series: 'td_probe_ok{market="RU",slo="payment",journey="collect",observer="a",instance="2"}'
+        values: '1+0x3'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="payment",journey="collect",observer="a",instance="2"}'
+        values: '0+60x3'
+      - series: 'td_probe_ok{market="KZ",slo="payment",journey="collect",observer="b"}'
+        values: '1+0x3'
+      - series: 'td_probe_result_timestamp_seconds{market="KZ",slo="payment",journey="collect",observer="b"}'
+        values: '0+60x3'
+      - series: 'td_probe_ok{market="RU",slo="payment",journey="collect",observer="b"}'
+        values: '1 stale _ 1'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="payment",journey="collect",observer="b"}'
+        values: '0 stale _ 180'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TDJourneyInventoryMismatch
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: collect, kind: probe, severity: critical, team: sre}
+            exp_annotations: {summary: 'План и справочник расходятся для RU / collect / probe'}
+      - eval_time: 2m
+        alertname: TDProbeFailed
+        exp_alerts:
+          - exp_labels: {market: RU, slo: payment, journey: collect, severity: critical, team: sre}
+            exp_annotations: {summary: 'Нет двух успешных проверок для RU / collect'}
+      - {eval_time: 3m, alertname: TDJourneyInventoryMismatch, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDProbeFailed, exp_alerts: []}
