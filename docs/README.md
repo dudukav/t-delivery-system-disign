@@ -30,6 +30,12 @@
 
 Подробности по сценариям команды собраны в разделах [каталог и стоп-лист](https://github.com/dudukav/t-delivery-system-disign/pull/18/files), [состояния заказа](https://github.com/dudukav/t-delivery-system-disign/pull/16/files) и [промо и лояльность](https://github.com/dudukav/t-delivery-system-disign/pull/17/files).
 
+## Контракты подсистем
+
+- [Назначение, маршрут и трекинг](domains/logistics.md) описывает отбор курьеров, владение рейсом, координаты и поведение при сбоях. [ADR 007](adr/007-dispatch-tracking.md) объясняет разделение потоков.
+- [API оформления и модель заказа](domains/order-api.md) сводит контракты клиентов, ресторана и поддержки.
+- [Платёжные каналы, сверка и выплаты](domains/payment-operations.md) дополняет платёжный сценарий условиями подключения партнёра.
+
 ## Расчёты и эксплуатация
 
 - [Требования и допущения](design-assumptions.md) задают границы сценариев и точки измерения.
