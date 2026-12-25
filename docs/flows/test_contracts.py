@@ -3,6 +3,7 @@ import json
 import re
 import unittest
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -33,6 +34,54 @@ def methods(name):
 
 
 class ProjectExamples(unittest.TestCase):
+    def test_dispatch_budget_includes_both_attempts_and_commit(self):
+        logistics = document('domains/logistics.md')
+        budget = re.search(r'\*\*([\d, +]+) = ([\d,]+)\s+с\*\*', logistics)
+        self.assertIsNotNone(budget)
+
+        def ms(value):
+            return Decimal(value.strip().replace(',', '.')) * 1000
+
+        stages = list(map(ms, budget[1].split('+')))
+        self.assertEqual(stages, [800, 4000, 4000, 1000])
+        self.assertEqual(sum(stages), ms(budget[2]))
+        self.assertLess(sum(stages), 10000)
+        delay, remaining = re.search(r'заняли ([\d,]+)\s+с, на\s+ответы остаётся ([\d,]+)\s+с',
+                                     logistics).groups()
+        self.assertEqual(sum(stages) - ms(delay) - stages[-1], ms(remaining))
+        self.assertEqual(ms(remaining), 7500)
+        for name in ('flows/integration.md', 'architecture/order-walkthrough.md'):
+            self.assertIn('logistics.md#срок-назначения-курьера', document(name))
+
+    def test_dispatch_deadline_and_order_timeline(self):
+        row, = (r for r in document('operations/slo.md').splitlines()
+                if r.startswith('| Назначение |'))
+        self.assertIn('DispatchRequested', row)
+        op, seconds, unit = row.split('|')[-2].split()
+        self.assertEqual((op, seconds, unit), ('<', '10', 'с'))
+        deadline_ms = int(seconds) * 1000
+        times = [datetime.strptime(r.split('|')[1].strip(), '%H:%M:%S')
+                 for r in document('domains/orders.md').splitlines()
+                 if r.startswith('| ') and ('`DispatchRequested`' in r or '`AssignmentAccepted`' in r)
+                 and re.match(r'\| \d\d:', r)]
+        start, notified = times
+        self.assertGreater(notified, start)
+        self.assertLess((notified - start).total_seconds() * 1000, deadline_ms)
+        # Граничные примеры для порога SLO. Срок на попытки может истечь раньше.
+        for elapsed, expected in ((9999, True), (10000, False), (10001, False), (None, False)):
+            self.assertEqual(elapsed is not None and elapsed < deadline_ms, expected)
+
+    def test_overview_and_containers_route_handoff_via_gateway(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertRegex(readme, r'!\[[^\]]+\]\(docs/architecture/unidraw-overview\.jpg\)')
+        logistics = document('domains/logistics.md')
+        for page in (readme, document('architecture/c4-container.md'), logistics):
+            self.assertRegex(page, r'GW\s+-->\|[^|]*\|\s*Match\b')
+        for actor in ('Kitchen', 'Courier'):
+            self.assertRegex(logistics, rf'{actor}\[[^\]]+\] -->\|[^|]+\| GW\b')
+        self.assertIn('D->>M: POST /v1/offers/{id}/decision', readme)
+        self.assertIn('POST /offers/{id}/decision', methods('domains/logistics.md'))
+
     def test_public_routes(self):
         # Пути сводной таблицы даны без /v1. Внутреннее API рынка живёт отдельно.
         overview = methods('flows/integration.md')
@@ -43,6 +92,30 @@ class ProjectExamples(unittest.TestCase):
             public.update(routes)
         public.add('POST /payments/webhooks/{market}/{provider}')
         self.assertSetEqual(overview, public)
+
+    def test_handoff_in_order_timeline_and_diagram(self):
+        rows = document('domains/orders.md').splitlines()
+        issue, pickup = [line for line in rows if 'POST /v1/assignments/d7/' in line]
+
+        def stamp(value):
+            return datetime.strptime(value, '%H:%M:%S')
+
+        start, end = map(stamp, re.findall(r'\d\d:\d\d:\d\d', issue))
+        scan = stamp(pickup.split('|')[1].strip())
+        self.assertEqual((end - start).total_seconds(), 60)
+        self.assertLessEqual(start, scan)
+        self.assertLess(scan, end)
+        routes = methods('domains/logistics.md')
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        diagram = next(block for block in re.findall(r'```mermaid\n(.*?)```', readme, re.S)
+                       if block.strip().startswith('sequenceDiagram') and 'PickupConfirmed' in block)
+        offset = 0
+        for row, action in [(issue, 'handoff-permits'), (pickup, 'pickups')]:
+            path = 'POST /v1/assignments/{id}/' + action
+            self.assertIn(path.replace('{id}', 'd7'), row)
+            self.assertIn(path.replace(' /v1/', ' /'), routes)
+            offset = diagram.index(path, offset) + len(path)
+        self.assertIn('PickupConfirmed', diagram[offset:])
 
     def test_quote_order_and_capture(self):
         quote = example('domains/catalog.md', 'goodsMinor')

@@ -173,12 +173,40 @@ if __name__ == '__main__':
         print('PASS customer cancellation and bank, cancel first:', cancel_first)
 
     for winner, loser, state in [('CANCEL','START','CANCELED'), ('START','CANCEL','CANCELED'),
-                                 ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED')]:
+                                 ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED'),
+                                 ('CONFIRM','REVOKE','PICKED_UP'), ('REVOKE','CONFIRM','CANCELED'),
+                                 ('CONFIRM','CONFIRM','PICKED_UP')]:
         oid = uuid.uuid4()
+        ref = uuid.uuid4()
         def dispatch(action):
-            return f"matching.decide('{oid}','{action}')"
-        if 'GRANT' in (winner, loser):
+            arg = f",'{ref}'" if action in ('GRANT', 'CONFIRM', 'REVOKE') else ''
+            return f"matching.decide('{oid}','{action}'{arg})"
+        if 'START' not in (winner, loser):
             sql('SELECT ' + dispatch('START'))
-        assert race(dispatch(winner), dispatch(loser))[1] == state
+        if 'CONFIRM' in (winner, loser):
+            sql('SELECT ' + dispatch('GRANT'))
+            assert sql('SELECT ' + dispatch('CANCEL')) == 'GRANTED'
+        first, second = race(dispatch(winner), dispatch(loser))
+        assert second == state
+        if 'CONFIRM' in (winner, loser):
+            assert first == state
+            assert sql('SELECT ' + dispatch('CANCEL')) == state
         assert sql('SELECT ' + dispatch('START')) == state
         print('PASS dispatch', winner, loser)
+
+    # A delayed decision can acquire the lock before or after the new grant.
+    for stale in ('REVOKE', 'CONFIRM', 'GRANT'):
+        for old_first in (True, False):
+            oid, old, new = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+            sql(f"SELECT matching.decide('{oid}','START')")
+            sql(f"SELECT matching.decide('{oid}','GRANT','{old}')")
+            assert sql(f"SELECT matching.decide('{oid}','REVOKE','{old}')") == 'ASSIGNED'
+            delayed = f"matching.decide('{oid}','{stale}','{old}')"
+            grant = f"matching.decide('{oid}','GRANT','{new}')"
+            if old_first:
+                assert race(delayed, grant) == ('ASSIGNED', 'GRANTED')
+            else:
+                assert race(grant, delayed) == ('GRANTED', 'GRANTED')
+            assert sql(f"SELECT active_ref FROM matching.dispatches WHERE order_id='{oid}'") == str(new)
+            assert sql(f"SELECT matching.decide('{oid}','CONFIRM','{new}')") == 'PICKED_UP'
+            print('PASS replacement and stale', stale, 'old first:', old_first)

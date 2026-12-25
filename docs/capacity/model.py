@@ -48,6 +48,10 @@ class Inputs:
     slot_minutes: float = 15.0
     batch: int = 3
     gps_seconds: float = 3.0
+    gps_mean_share: float = 0.27
+    gps_http_bytes: int = 600
+    gps_event_bytes: int = 240
+    gps_hours: int = 24
     checkout_cpu_ms: float = 8.0
     status_cpu_ms: float = 2.0
     delivery_cpu_ms: float = 1.0
@@ -63,7 +67,7 @@ class Inputs:
                 raise ValueError("Параметры должны быть конечными числами в диапазоне 0–10¹⁵")
         if not (self.refunds <= self.online <= 1 and self.captures <= self.online
                 and max(self.loyalty, self.cashback, self.referrals,
-                        self.coupon_share, self.cache_hit) <= 1
+                        self.coupon_share, self.cache_hit, self.gps_mean_share) <= 1
                 and 0 < self.hot_market <= 1):
             raise ValueError("Проверьте доли клиентов и операций")
         if min(self.messages, self.message_bytes, self.peak, self.broker_days,
@@ -71,7 +75,8 @@ class Inputs:
                self.business_bytes, self.delivery_minutes, self.checkout_bytes,
                self.status_bytes, self.psp_bytes, self.inbox_bytes, self.active_bytes,
                self.outbox_days, self.kafka_replicas, self.search_limit,
-               self.couriers, self.batch) < 1 or min(self.slot_minutes, self.gps_seconds,
+               self.couriers, self.batch, self.gps_http_bytes, self.gps_event_bytes,
+               self.gps_hours) < 1 or min(self.slot_minutes, self.gps_seconds,
                self.search_ratio, self.checkout_cpu_ms, self.status_cpu_ms,
                self.delivery_cpu_ms) <= 0:
             raise ValueError("Размер, количество и срок должны быть положительными")
@@ -141,6 +146,9 @@ def forecast(daily, x=Inputs()):
     credits = peak * (x.cashback + 2 * x.referrals)
     corrections = peak * x.reversals
     searches = campaign * x.search_ratio
+    # GPS идёт в отдельный топик. Сеть считаем по запросу, диск по записи Kafka.
+    gps_peak = x.couriers / x.gps_seconds
+    gps_records = gps_peak * x.gps_hours * 3600 * x.kafka_replicas * 1.2
     return dict(
         orders_day=daily, mean=avg, peak=peak, attempts=attempts,
         reads=peak * x.reads, psp=psp, loyalty=2 * holds,
@@ -185,7 +193,10 @@ def forecast(daily, x=Inputs()):
         slots_per_courier=peak * x.slot_minutes * 60 / x.couriers,
         courier_capacity=x.couriers * x.batch / (x.slot_minutes * 60),
         couriers_needed=ceil(peak * x.slot_minutes * 60 / x.batch),
-        gps_per_s=x.couriers / x.gps_seconds,
+        gps_per_s=gps_peak, gps_mean_per_s=gps_peak * x.gps_mean_share,
+        gps_http_mb_s=gps_peak * x.gps_http_bytes / 1e6,
+        gps_kafka_mean_gb=gps_records * x.gps_mean_share * x.gps_event_bytes / 1e9,
+        gps_kafka_peak_gb=gps_records * x.gps_event_bytes / 1e9,
         recovery_deliveries=events * 1.5 * x.fanout,
         overload_attempts=stress_attempts,
         replay_rounds=rounds,

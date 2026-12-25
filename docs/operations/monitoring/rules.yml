@@ -45,7 +45,7 @@ groups:
       - record: td:city_data:ready
         expr: |
           (max by (market, city) (td_city_enabled) == 1)
-          and (max by (market, city) (td_city_heartbeat_timestamp_seconds) > time() - 90)
+          and (max by (market, city) (td_city_heartbeat_timestamp_seconds <= time()) > time() - 90)
           and (count by (market, city) (
             count by (market, city, outcome) (td_orders_final_total{outcome=~"delivered|canceled"})
           ) == 2)
@@ -117,12 +117,29 @@ groups:
         labels: {severity: warning, team: sre}
         annotations:
           summary: 'Устойчивый расход бюджета ошибок для {{ $labels.market }} / {{ $labels.journey }}'
+      - record: td:journey:expected
+        expr: |
+          label_replace(max by (market, slo, journey) (td_sli_expected) == 1,
+                        "kind", "sli", "", "")
+          or label_replace(max by (market, slo, journey) (td_probe_expected) == 1,
+                           "kind", "probe", "", "")
+      - record: td:journey:planned
+        expr: |
+          max by (market, slo, journey, kind) (td_journey_inventory{kind=~"sli|probe"}) == 1
+      - alert: TDJourneyInventoryMismatch
+        expr: |
+          (td:journey:planned unless td:journey:expected)
+          or (td:journey:expected unless td:journey:planned)
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'План и справочник расходятся для {{ $labels.market }} / {{ $labels.journey }} / {{ $labels.kind }}'
       - alert: TDSliMissing
         expr: |
-          (max by (market, slo, journey) (td_sli_expected) == 1)
+          max by (market, slo, journey) (td:journey:expected{kind="sli"} or td:journey:planned{kind="sli"})
           unless on (market, slo, journey)
           (
-            (max by (market, slo, journey) (td_sli_heartbeat_timestamp_seconds) > time() - 90)
+            (max by (market, slo, journey) (td_sli_heartbeat_timestamp_seconds <= time()) > time() - 90)
             and (count by (market, slo, journey) (
               count by (market, slo, journey, result) (td_sli_total{result=~"good|bad"})
             ) == 2)
@@ -132,14 +149,18 @@ groups:
         annotations:
           summary: 'Пропали данные SLI для {{ $labels.market }} / {{ $labels.journey }}'
       - alert: TDSliInventoryMissing
-        expr: absent(td_sli_expected) or absent(td_probe_expected) or absent(td_city_enabled) or absent(td_city_expected) or absent(td_dr_expected)
+        expr: |
+          absent(td_sli_expected) or absent(td_probe_expected)
+          or absent(td_journey_inventory)
+          or absent(td_city_enabled) or absent(td_city_expected)
+          or absent(td_dr_expected) or absent(td_dr_inventory)
         for: 2m
         labels: {severity: critical, team: sre}
         annotations:
           summary: 'Недоступен справочник обязательных сигналов'
       - alert: TDProbeFailed
         expr: |
-          (max by (market, slo, journey) (td_probe_expected) == 1)
+          max by (market, slo, journey) (td:journey:expected{kind="probe"} or td:journey:planned{kind="probe"})
           unless on (market, slo, journey)
           (sum by (market, slo, journey) (
             max by (market, slo, journey, observer) (
@@ -166,9 +187,28 @@ groups:
         labels: {severity: warning, team: sre}
         annotations:
           summary: 'Публикация из {{ $labels.service }} отстаёт на 30 секунд или больше'
+      - alert: TDReplicaInventoryMissing
+        expr: |
+          (
+            (max by (market, shard, database) (td_dr_inventory) == 1)
+            unless max by (market, shard, database) (td_dr_expected)
+          ) or (
+            (max by (market, shard, database) (td_dr_expected) == 1)
+            unless (max by (market, shard, database) (td_dr_inventory) == 1)
+          )
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Списки реплик расходятся для {{ $labels.database }} на шарде {{ $labels.shard }}'
       - alert: TDReplicaUnknown
         expr: |
-          (max by (market, shard, database) (td_dr_expected) == 1)
+          (
+            (max by (market, shard, database) (td_dr_expected) == 1)
+            or (
+              (max by (market, shard, database) (td_dr_inventory) == 1)
+              unless (max by (market, shard, database) (td_dr_expected) == 0)
+            )
+          )
           unless (
             max by (market, shard, database) (
               (td_dr_lag_seconds >= 0)

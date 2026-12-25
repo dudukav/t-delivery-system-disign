@@ -98,7 +98,15 @@ with tempfile.TemporaryDirectory() as tmp:
 groups = {g['name']:g for g in yaml.safe_load((mon/'rules.yml').read_text())['groups']}
 assert groups['td_catalog']['interval'] == '5s'
 covered={a['alertname'] for t in tests for a in t.get('alert_rule_test',[]) if a.get('exp_alerts')}
-assert alerts==covered,alerts-covered
+assert alerts == covered, alerts ^ covered
+# Keep a response and a recovery condition for every alert, including new ones.
+documented = set()
+for line in readme.splitlines():
+    if line.startswith('| `TD'):
+        alert_names, response, recovery = line.strip('|').split('|')
+        assert response.strip() and recovery.strip(), line
+        documented.update(re.findall(r'`(TD\w+)`', alert_names))
+assert alerts == documented, alerts ^ documented
 panels=json.loads((mon/'city.json').read_text())['panels']
 exprs=[tr['expr'].replace('$market','TZ').replace('$city','dar') for panel in panels for tr in panel['targets']]
 assert len(panels)==14 and len(exprs)==16 and not any('$' in e for e in exprs)

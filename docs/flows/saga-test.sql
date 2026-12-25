@@ -213,21 +213,37 @@ ROLLBACK;
 BEGIN;
 SET LOCAL plpgsql.check_asserts = on;
 DO $$
-DECLARE o uuid := gen_random_uuid();
+DECLARE
+    o uuid := gen_random_uuid();
+    old_ref uuid := gen_random_uuid();
+    new_ref uuid := gen_random_uuid();
 BEGIN
     ASSERT matching.decide(o,'CANCEL')='CANCELED';
     ASSERT matching.decide(o,'START')='CANCELED';
-    ASSERT matching.decide(o,'GRANT')='CANCELED';
+    ASSERT matching.decide(o,'GRANT',old_ref)='CANCELED';
     o := gen_random_uuid();
     ASSERT matching.decide(o,'START')='SEARCHING';
-    ASSERT matching.decide(o,'GRANT')='GRANTED';
+    ASSERT matching.decide(o,'GRANT',old_ref)='GRANTED';
     ASSERT matching.decide(o,'CANCEL')='GRANTED';
-    ASSERT matching.decide(o,'CONFIRM')='PICKED_UP';
+    ASSERT matching.decide(o,'CONFIRM',old_ref)='PICKED_UP';
     ASSERT matching.decide(o,'CANCEL')='PICKED_UP';
     o := gen_random_uuid();
+    old_ref := gen_random_uuid();
     ASSERT matching.decide(o,'START')='SEARCHING';
-    ASSERT matching.decide(o,'GRANT')='GRANTED';
-    ASSERT matching.decide(o,'REVOKE')='CANCELED';
+    ASSERT matching.decide(o,'GRANT',old_ref)='GRANTED';
+    ASSERT matching.decide(o,'REVOKE',old_ref)='ASSIGNED';
+    ASSERT matching.decide(o,'GRANT',old_ref)='ASSIGNED';
+    ASSERT matching.decide(o,'GRANT',new_ref)='GRANTED';
+    ASSERT matching.decide(o,'CANCEL')='GRANTED';
+    ASSERT matching.decide(o,'REVOKE',old_ref)='GRANTED';
+    ASSERT matching.decide(o,'CONFIRM',old_ref)='GRANTED';
+    ASSERT (SELECT active_ref=new_ref AND cancel_pending FROM matching.dispatches WHERE order_id=o);
+    BEGIN
+        PERFORM matching.decide(o,'REVOKE');
+        RAISE EXCEPTION 'missing permit reference accepted';
+    EXCEPTION WHEN SQLSTATE 'P1006' THEN NULL;
+    END;
+    ASSERT matching.decide(o,'REVOKE',new_ref)='CANCELED';
     ASSERT matching.decide(o,'START')='CANCELED';
 END $$;
 ROLLBACK;
