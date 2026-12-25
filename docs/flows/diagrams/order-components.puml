@@ -1,0 +1,55 @@
+@startuml
+skinparam dpi 160
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 15
+skinparam defaultFontColor #18354C
+skinparam ArrowColor #325A75
+skinparam ArrowFontSize 14
+skinparam ArrowFontColor #203F5B
+skinparam RoundCorner 12
+skinparam nodesep 42
+skinparam ranksep 44
+skinparam BackgroundColor white
+skinparam rectangle {
+    BackgroundColor #EAF2FA
+    BorderColor #7190A9
+}
+skinparam database {
+    BackgroundColor #E6F3F0
+    BorderColor #399286
+}
+skinparam queue {
+    BackgroundColor #FFF4DC
+    BorderColor #DDB66A
+}
+
+rectangle "Клиент" as User
+rectangle "Ресторан" as Kitchen
+rectangle "Заказы и баллы\nDjango Core" as Core #CDEAE6
+database "PostgreSQL Core\nЗаказ, резерв и журнал команд" as DB
+queue "Kafka\nКоманды и результаты" as K
+rectangle "Платежи\nPayment" as P
+rectangle "Поиск курьера\nMatching" as M
+database "PostgreSQL Payment\nОперации и проводки" as PayDB
+database "PostgreSQL Matching\nНазначения и выдача" as Mdb
+rectangle "Банк или M-Pesa" as Bank
+rectangle "Курьер" as Courier
+User -down-> Core : Корзина, оплата,\nотмена
+Core -up-> User : Номер, статус,\nитоговая цена
+Core -up-> Kitchen : Состав и разрешение\nготовить
+Kitchen -down-> Core : Решение и готовность
+Core -right-> DB : Одна транзакция
+Core -down-> K : Издатель команд\nоплаты и поиска
+K -up-> Core : Результат оплаты,\nназначение и выдача
+K -down-> P : Оплатить или вернуть
+P -up-> K : Состояние денег
+P -left-> PayDB : Сумма и ключ
+P -down-> Bank : Запрос операции
+Bank -up-> P : Ответ и сверка
+K -down-> M : Найти курьера\nили отменить
+M -up-> K : Передача заказа
+M -right-> Mdb : Записать решение
+M -down-> Courier : Предложение
+Courier -up-> M : Принятие и забор
+@enduml

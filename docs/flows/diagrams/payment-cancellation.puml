@@ -1,0 +1,59 @@
+@startuml
+hide footbox
+skinparam dpi 170
+skinparam shadowing false
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Arial
+skinparam defaultFontColor #17324B
+skinparam roundCorner 10
+skinparam padding 5
+skinparam sequence {
+    ParticipantBackgroundColor #193B57
+    ParticipantBorderColor #193B57
+    ParticipantFontColor #FFFFFF
+    ParticipantFontSize 16
+    ParticipantFontStyle bold
+    LifeLineBorderColor #98ADBE
+    ArrowColor #325A75
+    ArrowFontColor #17324B
+    ArrowFontSize 15
+    MessageAlign center
+    DividerBackgroundColor #E6F3F0
+    DividerBorderColor #75ADA5
+    DividerFontColor #095F59
+    DividerFontSize 16
+    DividerFontStyle bold
+    NoteBackgroundColor #FFF4DC
+    NoteBorderColor #DDB66A
+    NoteFontColor #714613
+    NoteFontSize 14
+}
+
+participant "Клиент" as C
+participant "Заказы\nCore" as O
+participant "Платежи\nPayment" as P
+participant "M-Pesa" as B
+
+== Клиент подтвердил платёж, ответ потерялся ==
+P -> B : Запросить списание\nс ключом операции
+B -[#BC483B]x P : Ответ потерян
+P --> O : Результат пока неизвестен
+O --> C : Проверяем оплату
+
+== Клиент отменяет заказ ==
+C -> O : Отменить заказ
+O -> O : Снять резерв баллов\nи промокода
+O --> P : Сохранить решение об отмене
+O --> C : Заказ отменён
+note over O, P : Пока идёт сверка, повторная оплата заблокирована
+
+== Платёжная система подтверждает списание ==
+B --> P : Деньги списаны
+P --> O : Списание подтверждено
+O --> P : Запросить возврат\nс ключом операции
+P -> B : Вернуть деньги по\nисходному списанию
+O --> C : Оформляем возврат
+B --> P : Возврат подтверждён
+P --> O : Возврат завершён
+O --[#08796D]> C : Деньги возвращены
+@enduml

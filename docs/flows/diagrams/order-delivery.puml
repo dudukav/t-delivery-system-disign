@@ -1,0 +1,76 @@
+@startuml
+hide footbox
+skinparam dpi 170
+skinparam shadowing false
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Arial
+skinparam defaultFontColor #17324B
+skinparam roundCorner 10
+skinparam padding 5
+skinparam sequence {
+    ParticipantBackgroundColor #193B57
+    ParticipantBorderColor #193B57
+    ParticipantFontColor #FFFFFF
+    ParticipantFontSize 16
+    ParticipantFontStyle bold
+    LifeLineBorderColor #98ADBE
+    ArrowColor #325A75
+    ArrowFontColor #17324B
+    ArrowFontSize 15
+    MessageAlign center
+    DividerBackgroundColor #E6F3F0
+    DividerBorderColor #75ADA5
+    DividerFontColor #095F59
+    DividerFontSize 16
+    DividerFontStyle bold
+    NoteBackgroundColor #FFF4DC
+    NoteBorderColor #DDB66A
+    NoteFontColor #714613
+    NoteFontSize 14
+}
+
+participant "Клиент" as C
+participant "Заказы\nCore" as O
+participant "Платежи\nPayment" as P
+participant "Банк" as B
+participant "Ресторан" as R
+participant "Курьеры\nMatching" as M
+participant "Курьер" as D
+
+== Оформление заказа ==
+C -> O : Оформить заказ\nPOST /v1/orders
+O -> O : Сохранить заказ,\nрезерв баллов, срок\nи команду оплаты
+O -> O : Проверить запись\nна резервной площадке
+O --> C : 201 · Номер заказа\nОжидаем оплату
+O -> O : Дождаться применения\nзаписи на резерве
+O --> P : Начать оплату
+P -> P : Сохранить операцию\nи проверить копию
+
+== Блокировка суммы и согласование с рестораном ==
+P -> B : Заблокировать\n1 150 рублей
+B --> P : Деньги\nзаблокированы
+P --> O : Банк подтвердил\nблокировку
+O --> R : Проверить состав заказа
+R -> O : Принять заказ и сообщить время готовности
+
+== Списание и разрешение готовить ==
+O --> P : Запросить\nсписание
+P -> B : Списать\n1 150 рублей
+B --> P : Сумма списана
+P --> O : Оплата\nподтверждена
+O -[#08796D]-> R : Разрешить готовить
+
+== Назначение курьера и выдача ==
+O --> M : Найти курьера
+M --> D : Предложить\nзаказ
+D -> M : Принять заказ
+M --> O : Курьер назначен
+R -> O : Заказ готов
+D -> M : Подтвердить\nполучение
+M --> O : Курьер забрал заказ с разрешения ресторана
+
+== Вручение ==
+D -> O : Подтвердить вручение
+O --[#08796D]> C : Заказ доставлен
+O --> P : Начать расчёты\nс партнёрами
+@enduml
