@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from model import read_scenario, Inputs, app_cpu, forecast, per_zone
+from model import read_scenario, Inputs, app_cpu, forecast, markdown, per_zone
 
 
 class Capacity(unittest.TestCase):
@@ -21,6 +21,17 @@ class Capacity(unittest.TestCase):
         self.assertAlmostEqual(r["campaign_search_min_hit"], .85024)
         self.assertEqual(forecast(1000)["campaign_search_min_hit"], 0)
         self.assertAlmostEqual(r["recovery_per_s"] * 120, r["events"] * 180)
+
+    def test_campaign_table_separates_new_keys_from_http_replays(self):
+        rows = [forecast(n) for n in (1_500_000, 3_000_000, 5_000_000)]
+        table = list(markdown(rows))
+        self.assertIn("| Новые ключи оформления при ×100 | 1 736,11 | 3 472,22 | 5 787,04 |", table)
+        self.assertIn("| Запросы оформления с повторами при ×100 | 1 996,53 | 3 993,06 | 6 655,09 |", table)
+        no_retries = forecast(5_000_000, Inputs(repeat=0))
+        self.assertEqual(no_retries["campaign"], no_retries["campaign_with_repeats"])
+        for key in ("campaign", "campaign_psp", "campaign_messages", "campaign_orders_15m"):
+            self.assertEqual(no_retries[key], rows[-1][key])
+        self.assertLess(no_retries["campaign_api_mb_s"], rows[-1]["campaign_api_mb_s"])
 
     def test_campaign_full_admission(self):
         r = forecast(5_000_000)

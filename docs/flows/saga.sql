@@ -9,6 +9,7 @@ CREATE TABLE core.orders (
     quote_id text NOT NULL,
     request_hash text NOT NULL,
     status text NOT NULL DEFAULT 'PAYMENT_PENDING',
+    hold_state text NOT NULL DEFAULT 'HELD' CHECK (hold_state IN ('HELD','RELEASED','USED')),
     version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
     UNIQUE (market_id, quote_id)
 );
@@ -21,8 +22,8 @@ CREATE TABLE core.checkout_keys (
 );
 CREATE INDEX checkout_by_order ON core.checkout_keys (order_id);
 
--- В примере один переход даёт одно сообщение. Для нескольких сообщений
--- на один переход нужен отдельный счётчик stream_seq.
+-- До разрешения готовить один переход даёт одно сообщение. В PREPARING
+-- одной версии соответствуют две последовательные записи stream_seq.
 CREATE TABLE core.outbox (
     event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     stream_id uuid NOT NULL REFERENCES core.orders ON DELETE RESTRICT,
@@ -76,10 +77,11 @@ BEGIN
     END IF;
     -- Переходы до решения ресторана. Событие и права проверяет Core.
     IF NOT ((old_status = 'PAYMENT_PENDING' AND new_status IN ('RESTAURANT_PENDING','CANCELED'))
-        OR (old_status = 'RESTAURANT_PENDING' AND new_status IN ('ACCEPTED_AWAITING_CAPTURE','CANCELED'))) THEN
+        OR (old_status = 'RESTAURANT_PENDING' AND new_status = 'CANCELED')) THEN
         RAISE EXCEPTION 'TRANSITION_CONFLICT' USING ERRCODE = 'P1006';
     END IF;
-    UPDATE core.orders SET status = new_status, version = version + 1
+    UPDATE core.orders SET status = new_status, version = version + 1,
+        hold_state = CASE WHEN new_status='CANCELED' THEN 'RELEASED' ELSE hold_state END
     WHERE order_id = id AND version = expected RETURNING version INTO seq;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE = 'P1003';
@@ -103,7 +105,9 @@ CREATE TABLE payment.webhooks (
     provider text NOT NULL CHECK (provider ~ '[^[:space:]]'),
     provider_event_id text NOT NULL,
     receipt jsonb NOT NULL,
-    review_reason text CHECK (review_reason IN ('UNKNOWN_OPERATION','ROUTE_MISMATCH')),
+    review_reason text CHECK (review_reason IN (
+        'UNKNOWN_OPERATION','ROUTE_MISMATCH','ORDER_MISMATCH','KIND_MISMATCH',
+        'AMOUNT_MISMATCH','CURRENCY_MISMATCH','UNKNOWN_RESULT','CONTRADICTORY_RESULT')),
     PRIMARY KEY (market_id, provider, provider_event_id)
 );
 CREATE INDEX webhooks_for_review ON payment.webhooks (review_reason)
@@ -247,6 +251,7 @@ DECLARE
     body jsonb := jsonb_build_object('operationId', op, 'orderId', id,
         'kind', action, 'amountMinor', amount, 'currency', curr, 'success', success);
     expected payment.operations%ROWTYPE;
+    reason text;
     seq bigint;
 BEGIN
     INSERT INTO payment.webhooks (market_id, provider, provider_event_id, receipt)
@@ -263,10 +268,20 @@ BEGIN
     -- Сохраняем уведомление на разбор даже при неизвестной операции.
     -- Исключение здесь откатило бы запись вместе с причиной.
     SELECT * INTO expected FROM payment.operations WHERE operation_id = op FOR UPDATE;
-    IF NOT FOUND OR (expected.market_id, expected.provider) IS DISTINCT FROM (m, p) THEN
-        UPDATE payment.webhooks
-        SET review_reason = CASE WHEN expected.operation_id IS NULL
-                                 THEN 'UNKNOWN_OPERATION' ELSE 'ROUTE_MISMATCH' END
+    reason := CASE
+        WHEN expected.operation_id IS NULL THEN 'UNKNOWN_OPERATION'
+        WHEN (expected.market_id, expected.provider) IS DISTINCT FROM (m, p) THEN 'ROUTE_MISMATCH'
+        WHEN expected.order_id IS DISTINCT FROM id THEN 'ORDER_MISMATCH'
+        WHEN expected.kind IS DISTINCT FROM action THEN 'KIND_MISMATCH'
+        WHEN expected.amount_minor IS DISTINCT FROM amount THEN 'AMOUNT_MISMATCH'
+        WHEN NOT EXISTS (SELECT FROM payment.balances WHERE order_id=id AND currency=curr)
+            THEN 'CURRENCY_MISMATCH'
+        WHEN success IS NULL THEN 'UNKNOWN_RESULT'
+        WHEN expected.state <> 'PENDING' AND (expected.state='SUCCEEDED') <> success
+            THEN 'CONTRADICTORY_RESULT'
+    END;
+    IF reason IS NOT NULL THEN
+        UPDATE payment.webhooks SET review_reason = reason
         WHERE market_id = m AND provider = p AND provider_event_id = event_key;
         RETURN false;
     END IF;
@@ -279,37 +294,101 @@ BEGIN
         VALUES (op, id, seq, body);
     RETURN true;
 END $$;
--- Частичный заказ с картой. По одному предложению на версию заказа.
--- Зарезервированную сумму и срок берём из подтверждённых записей Core.
+
+-- Один заказ, одна авторизация карты. Границы для согласия и для списания
+-- могут отличаться. Суммы и сроки берём из подтверждённых записей Core.
 CREATE TABLE core.amendments (
     order_id uuid NOT NULL REFERENCES core.orders,
     revision bigint NOT NULL,
     authorized_minor bigint NOT NULL CHECK (authorized_minor > 0),
-    proposed_minor bigint NOT NULL CHECK (proposed_minor > 0 AND proposed_minor <= authorized_minor),
+    confirmed_minor bigint NOT NULL CHECK (confirmed_minor > 0),
+    proposed_minor bigint NOT NULL CHECK (proposed_minor > 0
+        AND proposed_minor <= least(confirmed_minor,authorized_minor)),
     valid_until timestamptz NOT NULL,
-    hold_state text NOT NULL DEFAULT 'HELD' CHECK (hold_state IN ('HELD','RELEASED')),
+    hold_until timestamptz NOT NULL CHECK (valid_until <= hold_until),
     PRIMARY KEY (order_id, revision)
 );
 
 CREATE FUNCTION core.offer_amendment(id uuid, expected bigint, authorized bigint, proposed bigint,
-                                    deadline timestamptz) RETURNS bigint LANGUAGE plpgsql AS $$
-DECLARE rev bigint;
+                                    deadline timestamptz, confirmed bigint DEFAULT NULL,
+                                    hold_deadline timestamptz DEFAULT NULL)
+RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    prev_amount bigint := coalesce(confirmed,authorized);
+    cutoff timestamptz := coalesce(hold_deadline,deadline);
+    cancel boolean := proposed > least(authorized,prev_amount);
+    rev bigint;
 BEGIN
-    UPDATE core.orders SET status='AMENDMENT_PENDING', version=version+1
+    IF least(authorized,proposed,prev_amount) <= 0 OR authorized IS NULL OR proposed IS NULL
+       OR deadline IS NULL THEN
+        RAISE EXCEPTION 'INVALID_OFFER' USING ERRCODE='P1006';
+    END IF;
+    UPDATE core.orders SET version=version+1,
+        status=CASE WHEN cancel THEN 'CANCELED' ELSE 'AMENDMENT_PENDING' END,
+        hold_state=CASE WHEN cancel THEN 'RELEASED' ELSE hold_state END
       WHERE order_id=id AND version=expected AND status='RESTAURANT_PENDING'
       RETURNING version INTO rev;
     IF NOT FOUND THEN RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE='P1003'; END IF;
-    INSERT INTO core.amendments(order_id,revision,authorized_minor,proposed_minor,valid_until)
-      VALUES(id,rev,authorized,proposed,deadline);
+    IF cancel THEN
+        INSERT INTO core.outbox(stream_id,stream_seq,payload)
+          VALUES(id,rev,jsonb_build_object('type','VoidRequested','reason','REQUOTE_REQUIRED',
+                                           'status','CANCELED','revision',rev));
+        RETURN rev;
+    END IF;
+    INSERT INTO core.amendments VALUES
+        (id,rev,authorized,prev_amount,proposed,least(deadline,cutoff),cutoff);
     INSERT INTO core.outbox(stream_id,stream_seq,payload)
       VALUES(id,rev,jsonb_build_object('type','AmendmentOffered','revision',rev,
-                                      'amountMinor',proposed,'validUntil',deadline));
+                                      'amountMinor',proposed,'validUntil',least(deadline,cutoff)));
     RETURN rev;
+END $$;
+
+CREATE TABLE core.capture_waits (
+    order_id uuid PRIMARY KEY REFERENCES core.orders,
+    operation_id text NOT NULL UNIQUE,
+    amount_minor bigint NOT NULL CHECK (amount_minor > 0),
+    hold_until timestamptz NOT NULL,
+    result text CHECK (result IN ('CAPTURED','DECLINED'))
+);
+
+-- Общий переход для принятого рестораном заказа и для согласованной корректировки.
+-- При корректировке вход только через resolve_amendment.
+CREATE FUNCTION core.start_capture(id uuid, rev bigint, amount bigint, cutoff timestamptz)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    op text := 'capture:' || id || ':' || rev;
+    previous text;
+    consent_deadline timestamptz;
+    expired boolean;
+BEGIN
+    SELECT status INTO previous FROM core.orders WHERE order_id=id AND version=rev
+        AND hold_state='HELD' AND status IN ('RESTAURANT_PENDING','AMENDMENT_PENDING') FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE='P1003'; END IF;
+    IF previous='AMENDMENT_PENDING' THEN
+        SELECT valid_until INTO consent_deadline FROM core.amendments
+        WHERE order_id=id AND revision=rev AND proposed_minor=amount AND hold_until=cutoff FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'AMOUNT_CONFLICT' USING ERRCODE='P1004'; END IF;
+    END IF;
+    expired := clock_timestamp() >= least(cutoff,consent_deadline);
+    IF expired THEN
+        UPDATE core.orders SET status='CANCELED', hold_state='RELEASED', version=rev+1
+            WHERE order_id=id;
+        INSERT INTO core.outbox(stream_id,stream_seq,payload)
+            VALUES(id,rev+1,jsonb_build_object('type','VoidRequested','revision',rev));
+        RETURN 'CANCELED';
+    END IF;
+    INSERT INTO core.capture_waits(order_id,operation_id,amount_minor,hold_until)
+        VALUES(id,op,amount,cutoff);
+    UPDATE core.orders SET status='ACCEPTED_AWAITING_CAPTURE', version=rev+1 WHERE order_id=id;
+    INSERT INTO core.outbox(stream_id,stream_seq,payload)
+        VALUES(id,rev+1,jsonb_build_object('type','CaptureRequested','operationId',op,
+                                          'amountMinor',amount,'revision',rev));
+    RETURN 'ACCEPTED_AWAITING_CAPTURE';
 END $$;
 
 CREATE FUNCTION core.resolve_amendment(id uuid, rev bigint, decision text, agreed_minor bigint DEFAULT NULL)
 RETURNS text LANGUAGE plpgsql AS $$
-DECLARE proposal core.amendments%ROWTYPE; expired boolean; result text; msg jsonb;
+DECLARE proposal core.amendments%ROWTYPE; expired boolean;
 BEGIN
     IF decision IS NULL OR decision NOT IN ('ACCEPT','DECLINE','EXPIRE') THEN
         RAISE EXCEPTION 'INVALID_DECISION' USING ERRCODE='P1006';
@@ -325,17 +404,72 @@ BEGIN
         IF agreed_minor IS DISTINCT FROM proposal.proposed_minor THEN
             RAISE EXCEPTION 'AMOUNT_CONFLICT' USING ERRCODE='P1004';
         END IF;
-        result := 'ACCEPTED_AWAITING_CAPTURE';
-        msg := jsonb_build_object('type','CaptureRequested','amountMinor',agreed_minor);
-    ELSE
-        result := 'CANCELED';
-        UPDATE core.amendments SET hold_state='RELEASED' WHERE order_id=id AND revision=rev;
-        msg := jsonb_build_object('type','VoidRequested');
+        RETURN core.start_capture(id,rev,agreed_minor,proposal.hold_until);
     END IF;
-    UPDATE core.orders SET status=result,version=rev+1 WHERE order_id=id;
+    UPDATE core.orders SET status='CANCELED',hold_state='RELEASED',version=rev+1 WHERE order_id=id;
     INSERT INTO core.outbox(stream_id,stream_seq,payload)
-      VALUES(id,rev+1,msg || jsonb_build_object('revision',rev));
-    RETURN result;
+        VALUES(id,rev+1,jsonb_build_object('type','VoidRequested','revision',rev));
+    RETURN 'CANCELED';
+END $$;
+
+-- Таймер и подтверждённый результат Payment блокируют заказ в одном порядке.
+-- Таймер не знает исхода списания. Он только закрывает заказ и требует сверки.
+CREATE FUNCTION core.finish_capture(id uuid, op text, outcome text, amount bigint DEFAULT NULL)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    current_order core.orders%ROWTYPE;
+    pending core.capture_waits%ROWTYPE;
+    next_state text;
+    event_type text;
+    seq bigint;
+BEGIN
+    IF outcome IS NULL OR outcome NOT IN ('EXPIRE','CAPTURED','DECLINED') THEN
+        RAISE EXCEPTION 'INVALID_OUTCOME' USING ERRCODE='P1006';
+    END IF;
+    SELECT * INTO STRICT current_order FROM core.orders WHERE order_id=id FOR UPDATE;
+    SELECT * INTO pending FROM core.capture_waits WHERE order_id=id AND operation_id=op FOR UPDATE;
+    IF NOT FOUND OR (outcome<>'EXPIRE' AND amount IS DISTINCT FROM pending.amount_minor) THEN
+        RAISE EXCEPTION 'OPERATION_CONFLICT' USING ERRCODE='P1004';
+    END IF;
+    IF pending.result IS NOT NULL THEN
+        IF outcome NOT IN ('EXPIRE',pending.result) THEN
+            RAISE EXCEPTION 'CONTRADICTORY_RESULT' USING ERRCODE='P1007';
+        END IF;
+        RETURN current_order.status;
+    END IF;
+    IF current_order.status NOT IN ('ACCEPTED_AWAITING_CAPTURE','CANCELED') THEN
+        RAISE EXCEPTION 'TRANSITION_CONFLICT' USING ERRCODE='P1006';
+    END IF;
+    next_state := 'CANCELED';
+    IF outcome='EXPIRE' THEN
+        IF current_order.status='CANCELED' OR clock_timestamp() < pending.hold_until THEN
+            RETURN current_order.status;
+        END IF;
+        event_type := 'CaptureReconciliationRequested';
+    ELSE
+        IF outcome='DECLINED' THEN
+            event_type := 'VoidRequested';
+        ELSIF current_order.status='CANCELED' OR clock_timestamp() >= pending.hold_until THEN
+            event_type := 'RefundRequested';
+        ELSE
+            next_state := 'PREPARING';
+            event_type := 'PrepareAllowed';
+        END IF;
+        UPDATE core.capture_waits SET result=outcome WHERE order_id=id;
+    END IF;
+    UPDATE core.orders SET status=next_state,version=version+1,
+        hold_state=CASE WHEN next_state='PREPARING' THEN 'USED' ELSE 'RELEASED' END
+        WHERE order_id=id RETURNING version INTO seq;
+    INSERT INTO core.outbox(stream_id,stream_seq,payload)
+        VALUES(id,seq,jsonb_build_object('type',event_type,'operationId',op,
+                                         'status',next_state,'amountMinor',pending.amount_minor)
+          || CASE WHEN event_type='RefundRequested'
+                  THEN jsonb_build_object('refundId','expired:' || op) ELSE '{}'::jsonb END);
+    IF next_state='PREPARING' THEN
+        INSERT INTO core.outbox(stream_id,stream_seq,payload)
+            VALUES(id,seq+1,jsonb_build_object('type','DispatchRequested','orderVersion',seq));
+    END IF;
+    RETURN next_state;
 END $$;
 
 -- Один цикл поиска на заказ. Поколения предложений меняются внутри него.

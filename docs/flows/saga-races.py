@@ -113,6 +113,30 @@ if __name__ == '__main__':
         assert sql(f"SELECT payload->>'type' FROM core.outbox WHERE stream_id='{oid}' AND stream_seq>=4") == expected
         print('PASS amendment', winner)
 
+    for timer_first, expired in ((True, True), (False, True), (True, False), (False, False)):
+        key = uuid.uuid4().hex
+        oid = sql(f"SELECT core.checkout('RU','test','{key}','{key}','hash')")
+        sql(f"SELECT core.advance('{oid}',1,'RESTAURANT_PENDING')")
+        sql(f"SELECT core.start_capture('{oid}',2,75000,clock_timestamp()+interval '5 minutes')")
+        op = sql(f"SELECT operation_id FROM core.capture_waits WHERE order_id='{oid}'")
+        if expired:
+            sql(f"UPDATE core.capture_waits SET hold_until=clock_timestamp() WHERE order_id='{oid}'")
+        timer = f"core.finish_capture('{oid}','{op}','EXPIRE')"
+        bank = f"core.finish_capture('{oid}','{op}','CAPTURED',75000)"
+        if timer_first:
+            race(timer, bank)
+        else:
+            race(bank, timer)
+        expected = 'CANCELED' if expired else 'PREPARING'
+        assert sql('SELECT ' + bank) == expected
+        events = sql(f"SELECT string_agg(payload->>'type',',' ORDER BY stream_seq) FROM core.outbox "
+                     f"WHERE stream_id='{oid}' AND stream_seq>3")
+        if expired:
+            assert events == ('CaptureReconciliationRequested,' if timer_first else '') + 'RefundRequested'
+        else:
+            assert events == 'PrepareAllowed,DispatchRequested'
+        print('PASS bank and timer, expired:', expired, 'timer first:', timer_first)
+
     for winner, loser, state in [('CANCEL','START','CANCELED'), ('START','CANCEL','CANCELED'),
                                  ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED')]:
         oid = uuid.uuid4()
