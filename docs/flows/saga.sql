@@ -99,12 +99,15 @@ CREATE TABLE payment.inbox (
     PRIMARY KEY (consumer, event_id)
 );
 CREATE TABLE payment.webhooks (
-    market_id text NOT NULL,
-    provider text NOT NULL,
+    market_id text NOT NULL CHECK (market_id ~ '[^[:space:]]'),
+    provider text NOT NULL CHECK (provider ~ '[^[:space:]]'),
     provider_event_id text NOT NULL,
     receipt jsonb NOT NULL,
+    review_reason text CHECK (review_reason IN ('UNKNOWN_OPERATION','ROUTE_MISMATCH')),
     PRIMARY KEY (market_id, provider, provider_event_id)
 );
+CREATE INDEX webhooks_for_review ON payment.webhooks (review_reason)
+    WHERE review_reason IS NOT NULL;
 CREATE TABLE payment.balances (
     order_id uuid PRIMARY KEY,
     currency text NOT NULL CHECK (currency IN ('RUB','KZT','AED','TZS','LMB')),
@@ -116,6 +119,8 @@ CREATE TABLE payment.balances (
 );
 CREATE TABLE payment.operations (
     operation_id text PRIMARY KEY,
+    market_id text NOT NULL CHECK (market_id ~ '[^[:space:]]'),
+    provider text NOT NULL CHECK (provider ~ '[^[:space:]]'),
     order_id uuid NOT NULL REFERENCES payment.balances ON DELETE RESTRICT,
     kind text NOT NULL CHECK (kind IN ('capture','refund')),
     amount_minor bigint NOT NULL CHECK (amount_minor > 0),
@@ -124,15 +129,17 @@ CREATE TABLE payment.operations (
 CREATE INDEX operations_by_order ON payment.operations (order_id);
 
 -- Перед вызовом партнёра. До сверки неизвестный результат удерживает резерв.
--- Ключ op включает область провайдера и основание операции.
-CREATE FUNCTION payment.reserve(op text, id uuid, action text, amount bigint, curr text)
+-- Маршрут фиксируем до вызова банка. Идентификатор операции не разбираем.
+CREATE FUNCTION payment.reserve(m text, p text, op text, id uuid, action text,
+                                amount bigint, curr text)
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO payment.operations (operation_id, order_id, kind, amount_minor)
-    VALUES (op, id, action, amount) ON CONFLICT DO NOTHING;
+    INSERT INTO payment.operations (market_id, provider, operation_id, order_id, kind, amount_minor)
+    VALUES (m, p, op, id, action, amount) ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         IF EXISTS (SELECT FROM payment.operations JOIN payment.balances USING (order_id)
-                   WHERE operation_id = op AND order_id = id AND kind = action
+                   WHERE operation_id = op AND market_id = m AND provider = p
+                     AND order_id = id AND kind = action
                      AND amount_minor = amount AND currency = curr) THEN
             RETURN false;
         END IF;
@@ -144,6 +151,12 @@ BEGIN
         WHERE order_id = id AND currency = curr AND captured_minor = 0
           AND NOT capture_pending AND due_minor >= amount;
     ELSE
+        -- В этой модели у заказа ровно одно успешное списание.
+        IF NOT EXISTS (SELECT FROM payment.operations WHERE order_id = id
+                       AND kind = 'capture' AND state = 'SUCCEEDED'
+                       AND market_id = m AND provider = p) THEN
+            RAISE EXCEPTION 'CAPTURE_ROUTE_CONFLICT' USING ERRCODE = 'P1004';
+        END IF;
         UPDATE payment.balances SET refund_pending = refund_pending + amount
         WHERE order_id = id AND currency = curr
           AND captured_minor - refunded_minor - refund_pending >= amount;
@@ -156,8 +169,8 @@ END $$;
 
 -- Доставка события может повториться. Подтверждать брокеру только после COMMIT.
 -- Ключ операции защищает и от того же запроса с новым идентификатором события.
-CREATE FUNCTION payment.accept_command(eid uuid, op text, id uuid, action text,
-                                       amount bigint, curr text)
+CREATE FUNCTION payment.accept_command(eid uuid, m text, p text, op text, id uuid,
+                                       action text, amount bigint, curr text)
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO payment.inbox (consumer, event_id, operation_id)
@@ -168,21 +181,22 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'EVENT_CONFLICT' USING ERRCODE = 'P1009';
     END IF;
-    -- Для известной операции reserve сверяет сумму, валюту, вид и заказ.
+    -- Для известной операции reserve сверяет маршрут, сумму, валюту, вид и заказ.
     -- Исключение откатывает в том числе вставку в inbox.
-    RETURN payment.reserve(op, id, action, amount, curr);
+    RETURN payment.reserve(m, p, op, id, action, amount, curr);
 END $$;
 
 -- Только для подтверждённого исхода. Тайм-аут не равен отказу.
-CREATE FUNCTION payment.apply_result(op text, id uuid, action text, amount bigint,
-                                     curr text, success boolean DEFAULT true)
+CREATE FUNCTION payment.apply_result(m text, p text, op text, id uuid, action text,
+                                     amount bigint, curr text, success boolean DEFAULT true)
 RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
     old_state text;
     new_state text := CASE WHEN success THEN 'SUCCEEDED' ELSE 'DECLINED' END;
 BEGIN
     SELECT state INTO old_state FROM payment.operations
-    WHERE operation_id = op AND order_id = id AND kind = action
+    WHERE operation_id = op AND market_id = m AND provider = p
+      AND order_id = id AND kind = action
       AND amount_minor = amount FOR UPDATE;
     IF NOT FOUND OR success IS NULL OR NOT EXISTS (
         SELECT FROM payment.balances WHERE order_id = id AND currency = curr
@@ -210,7 +224,7 @@ BEGIN
 END $$;
 
 -- Локальный результат операции и событие об этом результате неделимы.
--- Адаптер до вызова проверяет подпись, маршрут, владельца и допустимость финального статуса.
+-- m и p определяет адаптер по проверенному отправителю уведомления.
 ALTER TABLE payment.balances ADD COLUMN result_seq bigint NOT NULL DEFAULT 0;
 CREATE TABLE payment.result_outbox (
     event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -232,9 +246,11 @@ CREATE FUNCTION payment.receive_result(
 DECLARE
     body jsonb := jsonb_build_object('operationId', op, 'orderId', id,
         'kind', action, 'amountMinor', amount, 'currency', curr, 'success', success);
+    expected payment.operations%ROWTYPE;
     seq bigint;
 BEGIN
-    INSERT INTO payment.webhooks VALUES (m, p, event_key, body)
+    INSERT INTO payment.webhooks (market_id, provider, provider_event_id, receipt)
+        VALUES (m, p, event_key, body)
         ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         IF NOT EXISTS (SELECT FROM payment.webhooks
@@ -244,7 +260,17 @@ BEGIN
         END IF;
         RETURN false;
     END IF;
-    IF NOT payment.apply_result(op, id, action, amount, curr, success) THEN
+    -- Сохраняем уведомление на разбор даже при неизвестной операции.
+    -- Исключение здесь откатило бы запись вместе с причиной.
+    SELECT * INTO expected FROM payment.operations WHERE operation_id = op FOR UPDATE;
+    IF NOT FOUND OR (expected.market_id, expected.provider) IS DISTINCT FROM (m, p) THEN
+        UPDATE payment.webhooks
+        SET review_reason = CASE WHEN expected.operation_id IS NULL
+                                 THEN 'UNKNOWN_OPERATION' ELSE 'ROUTE_MISMATCH' END
+        WHERE market_id = m AND provider = p AND provider_event_id = event_key;
+        RETURN false;
+    END IF;
+    IF NOT payment.apply_result(m, p, op, id, action, amount, curr, success) THEN
         RETURN false;
     END IF;
     UPDATE payment.balances SET result_seq = result_seq + 1
