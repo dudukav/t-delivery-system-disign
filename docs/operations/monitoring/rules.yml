@@ -56,6 +56,14 @@ groups:
           and count by (market, city) (td_delivery_seconds_sum)
           and count by (market, city) (td_cancel_baseline_ratio)
           and count by (market, city) (td_eta_baseline_seconds)
+      - alert: TDCityInventoryMissing
+        expr: |
+          (max by (market, city) (td_city_expected) == 1)
+          unless on (market, city) (max by (market, city) (td_city_enabled) == 1)
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'В справочнике нет активного города {{ $labels.market }} / {{ $labels.city }}'
       - alert: TDCityDataMissing
         expr: |
           (max by (market, city) (td_city_enabled) == 1)
@@ -124,7 +132,7 @@ groups:
         annotations:
           summary: 'Пропали данные SLI для {{ $labels.market }} / {{ $labels.journey }}'
       - alert: TDSliInventoryMissing
-        expr: absent(td_sli_expected) or absent(td_probe_expected) or absent(td_city_enabled) or absent(td_dr_expected)
+        expr: absent(td_sli_expected) or absent(td_probe_expected) or absent(td_city_enabled) or absent(td_city_expected) or absent(td_dr_expected)
         for: 2m
         labels: {severity: critical, team: sre}
         annotations:
@@ -202,8 +210,10 @@ groups:
           )
       - alert: TDCatalogSignalMissing
         expr: |
-          (max by (market, city) (td_city_enabled) == 1)
-          unless (td:catalog_checkpoint_age:seconds >= 0)
+          (
+            (max by (market, city) (td_city_enabled) == 1)
+            or on (market, city) (max by (market, city) (td_city_expected) == 1)
+          ) unless on (market, city) (td:catalog_checkpoint_age:seconds >= 0)
         labels: {severity: critical, team: catalog}
         annotations:
           summary: 'Нет достоверной контрольной точки каталога в {{ $labels.market }} / {{ $labels.city }}'
