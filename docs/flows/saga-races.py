@@ -46,21 +46,22 @@ if __name__ == '__main__':
     print('PASS version')
     sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{first}','RUB',1000)")
     c = f"'{k}','{first}','capture',1000,'RUB'"
-    race(f"payment.reserve({c})", f"payment.reserve('x{k}','{first}','capture',1000,'RUB')", 'P1005')
+    race(f"payment.reserve('RU','bank',{c})", f"payment.reserve('RU','bank','x{k}','{first}','capture',1000,'RUB')", 'P1005')
     print('PASS pending capture')
-    assert race(f"payment.apply_result({c})", f"payment.apply_result({c})") == ('t', 'f')
+    assert race(f"payment.apply_result('RU','bank',{c})", f"payment.apply_result('RU','bank',{c})") == ('t', 'f')
     print('PASS duplicate result')
     r = f"'r{k}','{first}','refund',600,'RUB'"
-    race(f"payment.reserve({r})", f"payment.reserve('s{k}','{first}','refund',600,'RUB')", 'P1005')
+    race(f"payment.reserve('RU','bank',{r})", f"payment.reserve('RU','bank','s{k}','{first}','refund',600,'RUB')", 'P1005')
     assert sql(f"SELECT refund_pending FROM payment.balances WHERE order_id='{first}'") == '600'
-    assert race(f"payment.apply_result({r})", f"payment.apply_result({r})") == ('t','f')
+    print('PASS refund reservation')
+    assert race(f"payment.apply_result('RU','bank',{r})", f"payment.apply_result('RU','bank',{r})") == ('t','f')
     assert sql(f"SELECT refunded_minor,refund_pending FROM payment.balances WHERE order_id='{first}'") == '600|0'
-    print('PASS refund reservation and duplicate settlement')
+    print('PASS duplicate refund settlement')
     # A fresh order is required: the low-level apply_result test already settled the first.
     other = str(uuid.uuid4())
     sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{other}','RUB',1000)")
     args = f"'web-{k}','{other}','capture',1000,'RUB'"
-    command = f"payment.accept_command('{uuid.uuid4()}',{args})"
+    command = f"payment.accept_command('{uuid.uuid4()}','RU','bank',{args})"
     assert race(command, command) == ('t', 'f')
     assert sql(f"SELECT count(*) FROM payment.inbox WHERE operation_id='web-{k}'") == '1'
     assert sql(f"SELECT count(*) FROM payment.operations WHERE order_id='{other}'") == '1'
@@ -69,6 +70,34 @@ if __name__ == '__main__':
     assert race(event, event) == ('t', 'f')
     assert sql(f"SELECT count(*) FROM payment.result_outbox WHERE stream_id='{other}'") == '1'
     print('PASS concurrent webhook and result outbox')
+
+    oid, key = uuid.uuid4(), uuid.uuid4().hex
+    args = f"'{key}','{oid}','capture',5000,'RUB'"
+    sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{oid}','RUB',5000)")
+    race(f"payment.accept_command('{uuid.uuid4()}','RU','bank-A',{args})",
+         f"payment.accept_command('{uuid.uuid4()}','RU','bank-B',{args})", 'P1004')
+    assert sql(f"SELECT provider FROM payment.operations WHERE operation_id='{key}'") == 'bank-A'
+    assert sql(f"SELECT count(*) FROM payment.inbox WHERE operation_id='{key}'") == '1'
+    print('PASS concurrent route change rolls back inbox')
+
+    # Two authenticated banks can use the same event id. Only the bound route settles.
+    for wrong_first in (True, False):
+        oid, key = uuid.uuid4(), uuid.uuid4().hex
+        args = f"'{key}','{oid}','capture',5000,'RUB'"
+        sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{oid}','RUB',5000)")
+        sql(f"SELECT payment.reserve('RU','bank-A',{args})")
+        good = f"payment.receive_result('RU','bank-A','{key}',{args},true)"
+        wrong = f"payment.receive_result('RU','bank-B','{key}',{args},false)"
+        if wrong_first:
+            assert race(wrong, good) == ('f', 't')
+        else:
+            assert race(good, wrong) == ('t', 'f')
+        assert sql(f"SELECT review_reason FROM payment.webhooks WHERE provider_event_id='{key}' "
+                   "AND provider='bank-B'") == 'ROUTE_MISMATCH'
+        assert sql(f"SELECT captured_minor,capture_pending,result_seq FROM payment.balances "
+                   f"WHERE order_id='{oid}'") == '5000|f|1'
+        assert sql(f"SELECT count(*) FROM payment.result_outbox WHERE stream_id='{oid}'") == '1'
+        print('PASS webhook route, wrong first:', wrong_first)
 
     for winner in ('ACCEPT', 'DECLINE', 'EXPIRE'):
         key = uuid.uuid4().hex
