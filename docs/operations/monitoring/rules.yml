@@ -180,3 +180,40 @@ groups:
         labels: {severity: critical, team: sre}
         annotations:
           summary: 'Проверьте блокировку критичных записей на шарде {{ $labels.shard }}'
+      - alert: TDDispatchCancelPending
+        expr: max by (market, city) (td_cancel_pending_oldest_seconds) >= 120
+        labels: {severity: warning, team: logistics}
+        annotations:
+          summary: 'Отмена ждёт решения Matching уже 2 минуты в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDExpiredBenefitHold
+        expr: sum by (market, city) (td_expired_holds) > 0
+        for: 1m
+        labels: {severity: warning, team: core}
+        annotations:
+          summary: 'Есть просроченные резервы баллов в {{ $labels.market }} / {{ $labels.city }}'
+  - name: td_catalog
+    interval: 5s
+    rules:
+      - record: td:catalog_checkpoint_age:seconds
+        expr: |
+          time() - min by (market, city) (
+            td_catalog_checkpoint_timestamp_seconds
+            and (time() - timestamp(td_catalog_checkpoint_timestamp_seconds) < 15)
+          )
+      - alert: TDCatalogSignalMissing
+        expr: |
+          (max by (market, city) (td_city_enabled) == 1)
+          unless (td:catalog_checkpoint_age:seconds >= 0)
+        labels: {severity: critical, team: catalog}
+        annotations:
+          summary: 'Нет достоверной контрольной точки каталога в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDStopListLag
+        expr: td:catalog_checkpoint_age:seconds >= 20
+        labels: {severity: warning, team: catalog}
+        annotations:
+          summary: 'Стоп-лист не подтверждён 20 секунд в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDCatalogDeadlineMissed
+        expr: sum by (market, city, kind) (increase(td_catalog_updates_late_total[5m])) > 0
+        labels: {severity: critical, team: catalog}
+        annotations:
+          summary: 'Нарушен срок обновления {{ $labels.kind }} в {{ $labels.market }} / {{ $labels.city }}'

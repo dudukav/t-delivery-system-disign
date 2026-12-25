@@ -315,3 +315,25 @@ tests:
           - exp_labels: {market: TZ, city: a, severity: warning, team: sre}
             exp_annotations:
               summary: 'Неполные данные города a на рынке TZ'
+
+  - interval: 1m
+    input_series:
+      - series: 'td_cancel_pending_oldest_seconds{market="RU",city="kzn"}'
+        values: '0 119 120 0'
+      - series: 'td_expired_holds{market="RU",city="kzn"}'
+        values: '0 1 1 0'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: TDDispatchCancelPending, exp_alerts: []}
+      - {eval_time: 1m, alertname: TDExpiredBenefitHold, exp_alerts: []}
+      - eval_time: 2m
+        alertname: TDDispatchCancelPending
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: warning, team: logistics}
+            exp_annotations: {summary: 'Отмена ждёт решения Matching уже 2 минуты в RU / kzn'}
+      - eval_time: 2m
+        alertname: TDExpiredBenefitHold
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: warning, team: core}
+            exp_annotations: {summary: 'Есть просроченные резервы баллов в RU / kzn'}
+      - {eval_time: 3m, alertname: TDDispatchCancelPending, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDExpiredBenefitHold, exp_alerts: []}

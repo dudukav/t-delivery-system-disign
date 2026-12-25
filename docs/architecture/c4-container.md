@@ -16,10 +16,11 @@ flowchart LR
         LB["WAF и балансировщик L7"] -->|"HTTPS / WSS"| GW["API Gateway"]
         LB -->|"HTTPS · отдельный вход"| Pay["Payment<br/>FastAPI"]
         Pay -->|"SQL · деньги"| PayDB[("PostgreSQL Payment")]
-        GW -->|"HTTPS · заказ, меню"| Core["Django Core"]
+        GW -->|"HTTPS · заказ, правка меню"| Core["Django Core"]
         Core -->|"SQL · транзакция"| CoreDB[("PostgreSQL Core")]
-        GW -->|"HTTPS · поиск"| Search["Catalog Search<br/>FastAPI"]
+        GW -->|"HTTPS · поиск и чтение меню"| Search["Catalog Search<br/>FastAPI"]
         Search -->|"HTTPS · фильтры"| Index[("OpenSearch")]
+        Search -->|"RESP · кэш и стоп-лист"| Mask[("Redis · каталог")]
         GW -->|"HTTPS · назначение"| Match["Matching<br/>FastAPI"]
         Match -->|"SQL · слоты"| MatchDB[("PostgreSQL Matching")]
         GW -->|"HTTPS / WSS · GPS"| Track["Tracking<br/>FastAPI"]
@@ -39,9 +40,11 @@ flowchart LR
         Bus -.->|"Итоги операций"| Core
         Bus -.->|"PaymentStart"| Pay["Payment"]
         Pay -.->|"PaymentCaptured"| Bus
-        Bus -.->|"DispatchRequested"| Match["Matching"]
-        Match -.->|"PickupConfirmed"| Bus
-        Bus -.->|"MenuChanged"| Search["Catalog Search"]
+        Bus -.->|"DispatchRequested, CancelDispatch"| Match["Matching"]
+        Match -.->|"PickupConfirmed, DispatchCanceled"| Bus
+        Bus -.->|"MenuChanged"| Worker["Обработчик каталога"]
+        Worker -->|"Сначала исключить позиции"| Mask[("Redis · каталог")]
+        Worker -->|"Обновить индекс"| Index[("OpenSearch")]
         Bus -.->|"Статусы"| Notify["Обработчик уведомлений"]
         Bus -.->|"Назначения"| Track["Tracking"]
         Track -.->|"LocationSampled"| GPS[("Kafka · телеметрия")]
@@ -49,6 +52,8 @@ flowchart LR
     Pay -->|"HTTPS · платёж и сверка"| PSP["Платёжный провайдер"]
     Notify -->|"HTTPS · доставка статуса"| Msg["Push / SMS"]
 ```
+
+Ресторан меняет меню в Django Core. Обработчик каталога применяет версии по порядку. При пропуске запрашивает полный снимок у Core. Возвращаем позицию в выдачу только после обновления цены и индекса. Поиск проверяет наличие даже для кэшированных страниц. При неизвестной доступности скрывает затронутый раздел. [Контроль свежести](../operations/monitoring/README.md) ведём отдельно от возраста outbox.
 
 Стрелка к Kafka для Core, Payment и Matching включает отдельный процесс издателя outbox. Каждый издатель читает только свою БД. В штатном режиме он проверяет, что резерв применил исходную транзакцию. Поток координат этой проверки не требует. Получатели обрабатывают повторы по [правилам inbox](../adr/003-outbox.md). Потоки GPS и бизнес-событий используют разные топики, квоты и сроки хранения. Задержка уведомления не мешает приложению запросить актуальное состояние у Core.
 

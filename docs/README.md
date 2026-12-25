@@ -18,6 +18,8 @@
 
 [Участники](architecture/c4-context.md) · [Компоненты](architecture/c4-component.md) · [API и модель данных](flows/integration.md) · [Оплата, отмена и компенсации](flows/order-saga.md)
 
+Подробности по сценариям команды собраны в разделах [каталог и стоп-лист](https://github.com/dudukav/t-delivery-system-disign/pull/18/files), [состояния заказа](https://github.com/dudukav/t-delivery-system-disign/pull/16/files) и [промо и лояльность](https://github.com/dudukav/t-delivery-system-disign/pull/17/files).
+
 ## Расчёты и эксплуатация
 
 - [Требования и допущения](design-assumptions.md) задают границы сценариев и точки измерения.

@@ -38,15 +38,30 @@ prom=os.environ.get('PROMTOOL','promtool')
 def run(*args):
     sp.run([prom,*args],check=True,cwd=mon)
 run('check','rules','rules.yml')
-run('test','rules','rules.test.yml')
+suites = ['rules.test.yml', 'catalog.test.yml']
+run('test', 'rules', *suites)
 rules=[r for g in yaml.safe_load((mon/'rules.yml').read_text())['groups'] for r in g['rules']]
 alerts={r['alert'] for r in rules if 'alert' in r}
-tests=yaml.safe_load((mon/'rules.test.yml').read_text())['tests']
+tests = [test for suite in suites for test in yaml.safe_load((mon/suite).read_text())['tests']]
+groups = {g['name']:g for g in yaml.safe_load((mon/'rules.yml').read_text())['groups']}
+assert groups['td_catalog']['interval'] == '5s'
 covered={a['alertname'] for t in tests for a in t.get('alert_rule_test',[]) if a.get('exp_alerts')}
 assert alerts==covered,alerts-covered
 panels=json.loads((mon/'city.json').read_text())['panels']
 exprs=[tr['expr'].replace('$market','TZ').replace('$city','dar') for panel in panels for tr in panel['targets']]
-assert len(panels)==8 and len(exprs)==10 and not any('$' in e for e in exprs)
+assert len(panels)==14 and len(exprs)==16 and not any('$' in e for e in exprs)
+assert len({p['id'] for p in panels}) == len(panels)
+occupied = set()
+for panel in panels:
+    pos = panel['gridPos']
+    for x in range(pos['x'], pos['x']+pos['w']):
+        for y in range(pos['y'], pos['y']+pos['h']):
+            assert 0 <= x < 24 and y >= 0 and (x,y) not in occupied
+            occupied.add((x,y))
+    for query in panel['targets']:
+        assert 'market="$market"' in query['expr']
+        if panel['id'] not in (7,8):
+            assert 'city="$city"' in query['expr']
 with tempfile.TemporaryDirectory() as tmp:
     name=Path(tmp)/'panels.yml'
     name.write_text(yaml.safe_dump({'groups':[{'name':'panels','rules':[

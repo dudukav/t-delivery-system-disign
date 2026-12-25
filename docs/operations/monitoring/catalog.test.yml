@@ -1,0 +1,55 @@
+rule_files: [rules.yml]
+evaluation_interval: 5s
+tests:
+  # Контрольная точка осталась на месте, затем догнала источник.
+  - interval: 5s
+    input_series:
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1+0x6'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="kzn"}'
+        values: '0 0 0 0 0 0 30'
+      - series: 'td_catalog_updates_late_total{market="RU",city="kzn",kind="stop_list"}'
+        values: '0 0 0 0 0 0 1'
+      - series: 'td_catalog_updates_late_total{market="RU",city="kzn",kind="menu"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - {eval_time: 15s, alertname: TDStopListLag, exp_alerts: []}
+      - eval_time: 20s
+        alertname: TDStopListLag
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: warning, team: catalog}
+            exp_annotations: {summary: 'Стоп-лист не подтверждён 20 секунд в RU / kzn'}
+      - {eval_time: 25s, alertname: TDCatalogDeadlineMissed, exp_alerts: []}
+      - {eval_time: 30s, alertname: TDStopListLag, exp_alerts: []}
+      - eval_time: 30s
+        alertname: TDCatalogDeadlineMissed
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, kind: stop_list, severity: critical, team: catalog}
+            exp_annotations: {summary: 'Нарушен срок обновления stop_list в RU / kzn'}
+    promql_expr_test:
+      - expr: td:catalog_checkpoint_age:seconds
+        eval_time: 25s
+        exp_samples:
+          - labels: 'td:catalog_checkpoint_age:seconds{market="RU",city="kzn"}'
+            value: 25
+
+  # Один город перестал присылать данные, второй продолжил работу.
+  - interval: 5s
+    input_series:
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1+0x5'
+      - series: 'td_city_enabled{market="RU",city="msk"}'
+        values: '1+0x5'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="kzn"}'
+        values: '0 _ _ _ _ 25'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="msk"}'
+        values: '0+5x5'
+    alert_rule_test:
+      - {eval_time: 10s, alertname: TDCatalogSignalMissing, exp_alerts: []}
+      - eval_time: 15s
+        alertname: TDCatalogSignalMissing
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: critical, team: catalog}
+            exp_annotations: {summary: 'Нет достоверной контрольной точки каталога в RU / kzn'}
+      - {eval_time: 20s, alertname: TDStopListLag, exp_alerts: []}
+      - {eval_time: 25s, alertname: TDCatalogSignalMissing, exp_alerts: []}
