@@ -75,8 +75,8 @@ END $$;
 DO $$
 DECLARE
     oid uuid;
-    key_op text := 'capture-17-1';
-    command_id uuid := gen_random_uuid();
+    key_op text;
+    command_id uuid;
 BEGIN
     -- Тот же номер меню в расчёте и БД. Проверяем доступность самой позиции
     UPDATE core.demo_items SET available=false WHERE restaurant_id='r7' AND item_id='b';
@@ -136,7 +136,10 @@ BEGIN
 
     -- В реальной системе шаги ниже идут через очередь после фиксации Core
     PERFORM core.advance(oid,1,'RESTAURANT_PENDING');
-    PERFORM core.advance(oid,2,'ACCEPTED_AWAITING_CAPTURE');
+    ASSERT core.start_capture(oid,2,115000,clock_timestamp()+interval '2 minutes')
+        ='ACCEPTED_AWAITING_CAPTURE';
+    SELECT event_id, payload->>'operationId' INTO STRICT command_id, key_op
+    FROM core.outbox WHERE stream_id=oid AND payload->>'type'='CaptureRequested';
     INSERT INTO payment.balances(order_id,currency,due_minor) VALUES (oid,'RUB',115000);
     ASSERT payment.accept_command(command_id,'RU','bank',key_op,oid,'capture',115000,'RUB');
     ASSERT NOT payment.accept_command(command_id,'RU','bank',key_op,oid,'capture',115000,'RUB');
@@ -155,6 +158,7 @@ BEGIN
     EXCEPTION WHEN SQLSTATE 'P1008' THEN NULL;
     END;
     ASSERT (SELECT count(*)=1 FROM payment.result_outbox WHERE stream_id=oid);
+    ASSERT core.finish_capture(oid,key_op,'CAPTURED',115000)='PREPARING';
     RAISE NOTICE 'OK. Два уведомления банка, одно списание 115000 копеек';
 
     ASSERT payment.reserve('RU','bank','refund-a',oid,'refund',40000,'RUB');
