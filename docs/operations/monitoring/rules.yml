@@ -143,7 +143,7 @@ groups:
           unless on (market, slo, journey)
           (sum by (market, slo, journey) (
             max by (market, slo, journey, observer) (
-              (td_probe_ok == 1) and (td_probe_result_timestamp_seconds > time() - 60)
+              (td_probe_ok == 1) and (td_probe_result_timestamp_seconds <= time() and td_probe_result_timestamp_seconds > time() - 60)
             )
           ) >= 2)
         for: 1m
@@ -172,19 +172,27 @@ groups:
           unless (
             max by (market, shard, database) (
               (td_dr_lag_seconds >= 0)
-              and (td_dr_observed_timestamp_seconds > time() - 60)
+              and (td_dr_observed_timestamp_seconds <= time() and td_dr_observed_timestamp_seconds > time() - 60)
             )
           )
         labels: {severity: critical, team: sre}
         annotations:
           summary: 'Нет свежей позиции резерва {{ $labels.database }} на шарде {{ $labels.shard }}'
       - alert: TDReplicaDelay
-        expr: max by (market, shard) (td_dr_lag_seconds) >= 120
+        expr: |
+          max by (market, shard) (
+            td_dr_lag_seconds
+            unless on (market, shard, database) (max by (market, shard, database) (td_dr_expected) == 0)
+          ) >= 120
         labels: {severity: warning, team: sre}
         annotations:
           summary: 'Резервная площадка отстаёт как минимум на 2 минуты'
       - alert: TDWriteGuard
-        expr: max by (market, shard) (td_dr_lag_seconds) >= 240
+        expr: |
+          max by (market, shard) (
+            td_dr_lag_seconds
+            unless on (market, shard, database) (max by (market, shard, database) (td_dr_expected) == 0)
+          ) >= 240
         labels: {severity: critical, team: sre}
         annotations:
           summary: 'Проверьте блокировку критичных записей на шарде {{ $labels.shard }}'

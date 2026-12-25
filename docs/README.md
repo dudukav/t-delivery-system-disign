@@ -1,5 +1,7 @@
 # Архитектура T-Delivery
 
+[Общая схема](../README.md#общая-схема) · [Как проходит заказ на 1 150 ₽](architecture/order-walkthrough.md)
+
 Заказ обслуживает рынок ресторана. Шлюз направляет запрос на тот шард, где создана котировка. Смена города или потеря связи у клиента не меняет владельца заказа. [Схема сервисов и хранилищ](architecture/c4-container.md) показывает путь запроса и обмен событиями.
 
 ## Первый заказ в учебной базе
@@ -28,7 +30,7 @@
 
 [Участники](architecture/c4-context.md) · [Компоненты](architecture/c4-component.md) · [API и модель данных](flows/integration.md) · [Оплата, отмена и компенсации](flows/order-saga.md)
 
-Подробности по сценариям команды собраны в разделах [каталог и стоп-лист](https://github.com/dudukav/t-delivery-system-disign/pull/18/files), [состояния заказа](https://github.com/dudukav/t-delivery-system-disign/pull/16/files) и [промо и лояльность](https://github.com/dudukav/t-delivery-system-disign/pull/17/files).
+Подробности по сценариям команды собраны в разделах [каталог и стоп-лист](domains/catalog-requirements.md), [состояния заказа](domains/order-lifecycle.md) и [промо и лояльность](domains/promo-loyalty.md).
 
 ## Контракты подсистем
 

@@ -107,7 +107,8 @@ CREATE TABLE payment.webhooks (
     receipt jsonb NOT NULL,
     review_reason text CHECK (review_reason IN (
         'UNKNOWN_OPERATION','ROUTE_MISMATCH','ORDER_MISMATCH','KIND_MISMATCH',
-        'AMOUNT_MISMATCH','CURRENCY_MISMATCH','UNKNOWN_RESULT','CONTRADICTORY_RESULT')),
+        'AMOUNT_MISMATCH','CURRENCY_MISMATCH','UNKNOWN_RESULT','CONTRADICTORY_RESULT',
+        'ACCOUNT_MISMATCH','PROVIDER_REFERENCE_CONFLICT')),
     PRIMARY KEY (market_id, provider, provider_event_id)
 );
 CREATE INDEX webhooks_for_review ON payment.webhooks (review_reason)
@@ -123,6 +124,7 @@ CREATE TABLE payment.balances (
 );
 CREATE TABLE payment.operations (
     operation_id text PRIMARY KEY,
+    merchant_account text NOT NULL CHECK (btrim(merchant_account) <> ''),
     market_id text NOT NULL CHECK (market_id ~ '[^[:space:]]'),
     provider text NOT NULL CHECK (provider ~ '[^[:space:]]'),
     order_id uuid NOT NULL REFERENCES payment.balances ON DELETE RESTRICT,
@@ -132,17 +134,28 @@ CREATE TABLE payment.operations (
 );
 CREATE INDEX operations_by_order ON payment.operations (order_id);
 
+-- У платежа может быть много уведомлений. Результат банка связываем
+-- с одной внутренней операцией, не полагаясь на уникальность номера между счетами.
+CREATE TABLE payment.provider_results (
+    market_id text NOT NULL,
+    provider text NOT NULL,
+    merchant_account text NOT NULL,
+    provider_operation_id text NOT NULL CHECK (btrim(provider_operation_id) <> ''),
+    operation_id text NOT NULL UNIQUE REFERENCES payment.operations,
+    PRIMARY KEY (market_id, provider, merchant_account, provider_operation_id)
+);
+
 -- Перед вызовом партнёра. До сверки неизвестный результат удерживает резерв.
 -- Маршрут фиксируем до вызова банка. Идентификатор операции не разбираем.
 CREATE FUNCTION payment.reserve(m text, p text, op text, id uuid, action text,
-                                amount bigint, curr text)
+                                amount bigint, curr text, account text DEFAULT 'pilot')
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO payment.operations (market_id, provider, operation_id, order_id, kind, amount_minor)
-    VALUES (m, p, op, id, action, amount) ON CONFLICT DO NOTHING;
+    INSERT INTO payment.operations (market_id, provider, operation_id, order_id, kind, amount_minor, merchant_account)
+    VALUES (m, p, op, id, action, amount, account) ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         IF EXISTS (SELECT FROM payment.operations JOIN payment.balances USING (order_id)
-                   WHERE operation_id = op AND market_id = m AND provider = p
+                   WHERE operation_id = op AND market_id = m AND provider = p AND merchant_account = account
                      AND order_id = id AND kind = action
                      AND amount_minor = amount AND currency = curr) THEN
             RETURN false;
@@ -158,7 +171,7 @@ BEGIN
         -- В этой модели у заказа ровно одно успешное списание.
         IF NOT EXISTS (SELECT FROM payment.operations WHERE order_id = id
                        AND kind = 'capture' AND state = 'SUCCEEDED'
-                       AND market_id = m AND provider = p) THEN
+                       AND market_id = m AND provider = p AND merchant_account = account) THEN
             RAISE EXCEPTION 'CAPTURE_ROUTE_CONFLICT' USING ERRCODE = 'P1004';
         END IF;
         UPDATE payment.balances SET refund_pending = refund_pending + amount
@@ -174,7 +187,7 @@ END $$;
 -- Доставка события может повториться. Подтверждать брокеру только после COMMIT.
 -- Ключ операции защищает и от того же запроса с новым идентификатором события.
 CREATE FUNCTION payment.accept_command(eid uuid, m text, p text, op text, id uuid,
-                                       action text, amount bigint, curr text)
+                                       action text, amount bigint, curr text, account text DEFAULT 'pilot')
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO payment.inbox (consumer, event_id, operation_id)
@@ -187,19 +200,20 @@ BEGIN
     END IF;
     -- Для известной операции reserve сверяет маршрут, сумму, валюту, вид и заказ.
     -- Исключение откатывает в том числе вставку в inbox.
-    RETURN payment.reserve(m, p, op, id, action, amount, curr);
+    RETURN payment.reserve(m, p, op, id, action, amount, curr, account);
 END $$;
 
 -- Только для подтверждённого исхода. Тайм-аут не равен отказу.
 CREATE FUNCTION payment.apply_result(m text, p text, op text, id uuid, action text,
-                                     amount bigint, curr text, success boolean DEFAULT true)
+                                     amount bigint, curr text, success boolean DEFAULT true,
+                                     account text DEFAULT 'pilot')
 RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
     old_state text;
     new_state text := CASE WHEN success THEN 'SUCCEEDED' ELSE 'DECLINED' END;
 BEGIN
     SELECT state INTO old_state FROM payment.operations
-    WHERE operation_id = op AND market_id = m AND provider = p
+    WHERE operation_id = op AND market_id = m AND provider = p AND merchant_account = account
       AND order_id = id AND kind = action
       AND amount_minor = amount FOR UPDATE;
     IF NOT FOUND OR success IS NULL OR NOT EXISTS (
@@ -245,11 +259,13 @@ CREATE INDEX result_pending ON payment.result_outbox (created_at, event_id)
 
 CREATE FUNCTION payment.receive_result(
     m text, p text, event_key text, op text, id uuid, action text,
-    amount bigint, curr text, success boolean
+    amount bigint, curr text, success boolean,
+    account text DEFAULT 'pilot', provider_op text DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
     body jsonb := jsonb_build_object('operationId', op, 'orderId', id,
-        'kind', action, 'amountMinor', amount, 'currency', curr, 'success', success);
+        'kind', action, 'amountMinor', amount, 'currency', curr, 'success', success,
+        'merchantAccount', account, 'providerOperationId', provider_op);
     expected payment.operations%ROWTYPE;
     reason text;
     seq bigint;
@@ -271,6 +287,7 @@ BEGIN
     reason := CASE
         WHEN expected.operation_id IS NULL THEN 'UNKNOWN_OPERATION'
         WHEN (expected.market_id, expected.provider) IS DISTINCT FROM (m, p) THEN 'ROUTE_MISMATCH'
+        WHEN expected.merchant_account IS DISTINCT FROM account THEN 'ACCOUNT_MISMATCH'
         WHEN expected.order_id IS DISTINCT FROM id THEN 'ORDER_MISMATCH'
         WHEN expected.kind IS DISTINCT FROM action THEN 'KIND_MISMATCH'
         WHEN expected.amount_minor IS DISTINCT FROM amount THEN 'AMOUNT_MISMATCH'
@@ -280,12 +297,23 @@ BEGIN
         WHEN expected.state <> 'PENDING' AND (expected.state='SUCCEEDED') <> success
             THEN 'CONTRADICTORY_RESULT'
     END;
+    -- Два разных счёта могут получить одинаковую ссылку. У одного счёта
+    -- смена ссылки или её повторное использование требуют сверки с выпиской.
+    IF reason IS NULL AND provider_op IS NOT NULL THEN
+        INSERT INTO payment.provider_results VALUES (m, p, account, provider_op, op)
+          ON CONFLICT DO NOTHING;
+        IF NOT EXISTS (SELECT FROM payment.provider_results
+            WHERE market_id=m AND provider=p AND merchant_account=account
+              AND provider_operation_id=provider_op AND operation_id=op) THEN
+            reason := 'PROVIDER_REFERENCE_CONFLICT';
+        END IF;
+    END IF;
     IF reason IS NOT NULL THEN
         UPDATE payment.webhooks SET review_reason = reason
         WHERE market_id = m AND provider = p AND provider_event_id = event_key;
         RETURN false;
     END IF;
-    IF NOT payment.apply_result(m, p, op, id, action, amount, curr, success) THEN
+    IF NOT payment.apply_result(m, p, op, id, action, amount, curr, success, account) THEN
         RETURN false;
     END IF;
     UPDATE payment.balances SET result_seq = result_seq + 1
@@ -348,6 +376,7 @@ CREATE TABLE core.capture_waits (
     operation_id text NOT NULL UNIQUE,
     amount_minor bigint NOT NULL CHECK (amount_minor > 0),
     hold_until timestamptz NOT NULL,
+    canceled_by_customer boolean NOT NULL DEFAULT false,
     result text CHECK (result IN ('CAPTURED','DECLINED'))
 );
 
@@ -412,6 +441,24 @@ BEGIN
     RETURN 'CANCELED';
 END $$;
 
+-- Локальная отмена допустима, пока клиент ждёт списания. После перехода
+-- в PREPARING вызывающий перечитывает версию и запрашивает решение Matching.
+CREATE FUNCTION core.cancel_capture(id uuid, expected bigint)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE op text;
+BEGIN
+    UPDATE core.orders SET status='CANCELED', hold_state='RELEASED', version=version+1
+    WHERE order_id=id AND version=expected AND status='ACCEPTED_AWAITING_CAPTURE';
+    IF NOT FOUND THEN RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE='P1003'; END IF;
+
+    UPDATE core.capture_waits SET canceled_by_customer=true
+    WHERE order_id=id AND result IS NULL RETURNING operation_id INTO STRICT op;
+    INSERT INTO core.outbox(stream_id,stream_seq,payload)
+        VALUES(id,expected+1,jsonb_build_object('type','CaptureReconciliationRequested',
+                'operationId',op,'reason','CUSTOMER_CANCELED','status','CANCELED'));
+    RETURN 'CANCELED';
+END $$;
+
 -- Таймер и подтверждённый результат Payment блокируют заказ в одном порядке.
 -- Таймер не знает исхода списания. Он только закрывает заказ и требует сверки.
 CREATE FUNCTION core.finish_capture(id uuid, op text, outcome text, amount bigint DEFAULT NULL)
@@ -464,7 +511,8 @@ BEGIN
         VALUES(id,seq,jsonb_build_object('type',event_type,'operationId',op,
                                          'status',next_state,'amountMinor',pending.amount_minor)
           || CASE WHEN event_type='RefundRequested'
-                  THEN jsonb_build_object('refundId','expired:' || op) ELSE '{}'::jsonb END);
+                  THEN jsonb_build_object('refundId',
+                      (CASE WHEN pending.canceled_by_customer THEN 'canceled:' ELSE 'expired:' END) || op) ELSE '{}'::jsonb END);
     IF next_state='PREPARING' THEN
         INSERT INTO core.outbox(stream_id,stream_seq,payload)
             VALUES(id,seq+1,jsonb_build_object('type','DispatchRequested','orderVersion',seq));

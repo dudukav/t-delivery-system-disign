@@ -149,11 +149,14 @@ BEGIN
             WHERE provider='other-bank' AND provider_event_id='evt-1');
     ASSERT (SELECT state='PENDING' FROM payment.operations WHERE operation_id=key_op);
     ASSERT NOT EXISTS (SELECT FROM payment.result_outbox WHERE stream_id=oid);
-    ASSERT payment.receive_result('RU','bank','evt-1',key_op,oid,'capture',115000,'RUB',true);
-    ASSERT NOT payment.receive_result('RU','bank','evt-2',key_op,oid,'capture',115000,'RUB',true);
+    ASSERT payment.receive_result('RU','bank','evt-1',key_op,oid,'capture',115000,'RUB',true,'pilot','bank-718');
+    ASSERT NOT payment.receive_result('RU','bank','evt-2',key_op,oid,'capture',115000,'RUB',true,'pilot','bank-718');
+    ASSERT (SELECT count(*)=1 FROM payment.provider_results
+            WHERE market_id='RU' AND provider='bank' AND merchant_account='pilot'
+              AND provider_operation_id='bank-718' AND operation_id=key_op);
     -- Сверка суммы при повторе с изменённым содержимым
     BEGIN
-        PERFORM payment.receive_result('RU','bank','evt-1',key_op,oid,'capture',114999,'RUB',true);
+        PERFORM payment.receive_result('RU','bank','evt-1',key_op,oid,'capture',114999,'RUB',true,'pilot','bank-718');
         RAISE EXCEPTION 'Банк подменил сумму';
     EXCEPTION WHEN SQLSTATE 'P1008' THEN NULL;
     END;

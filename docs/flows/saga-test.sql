@@ -450,3 +450,76 @@ BEGIN
     ASSERT (SELECT count(*) FROM payment.result_outbox)=1;
 END $$;
 ROLLBACK;
+
+-- Отмена в ожидании списания. Применяем ответ банка только к исходной операции.
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE
+    oid uuid;
+    op text;
+    result text;
+    cmd jsonb;
+BEGIN
+    FOREACH result IN ARRAY ARRAY['CAPTURED','DECLINED'] LOOP
+        oid := core.checkout('RU','client','stop-'||result,'q-'||result,'body');
+        PERFORM core.advance(oid,1,'RESTAURANT_PENDING');
+        PERFORM core.start_capture(oid,2,115000,clock_timestamp()+interval '2 minutes');
+        SELECT operation_id INTO STRICT op FROM core.capture_waits WHERE order_id=oid;
+        BEGIN
+            PERFORM core.cancel_capture(oid,2);
+            RAISE EXCEPTION 'Отмена с устаревшей версией';
+        EXCEPTION WHEN SQLSTATE 'P1003' THEN NULL;
+        END;
+        ASSERT core.cancel_capture(oid,3)='CANCELED';
+        ASSERT (SELECT hold_state='RELEASED' FROM core.orders WHERE order_id=oid);
+        ASSERT core.finish_capture(oid,op,'EXPIRE')='CANCELED';
+        ASSERT core.finish_capture(oid,op,result,115000)='CANCELED';
+        ASSERT core.finish_capture(oid,op,result,115000)='CANCELED';
+        ASSERT (SELECT count(*)=1 FROM core.outbox WHERE stream_id=oid
+                AND payload->>'type'='CaptureReconciliationRequested'
+                AND payload->>'operationId'=op);
+        SELECT payload INTO STRICT cmd FROM core.outbox WHERE stream_id=oid AND stream_seq>4;
+        ASSERT cmd->>'type'=CASE WHEN result='CAPTURED' THEN 'RefundRequested' ELSE 'VoidRequested' END;
+        ASSERT cmd->>'operationId'=op AND cmd->>'amountMinor'='115000';
+        IF result='CAPTURED' THEN
+            ASSERT cmd->>'refundId'='canceled:'||op;
+        END IF;
+        ASSERT NOT EXISTS (SELECT FROM core.outbox WHERE stream_id=oid
+                           AND payload->>'type' IN ('DispatchRequested','PrepareAllowed'));
+    END LOOP;
+END $$;
+ROLLBACK;
+
+-- Одно списание, несколько уведомлений. Внешние номера уникальны в пределах счёта.
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE a uuid := gen_random_uuid(); b uuid := gen_random_uuid();
+BEGIN
+    INSERT INTO payment.balances(order_id,currency,due_minor) VALUES (a,'RUB',500),(b,'RUB',500);
+    ASSERT payment.accept_command(gen_random_uuid(),'RU','bank','aa',a,'capture',500,'RUB','shop-a');
+    BEGIN
+        PERFORM payment.reserve('RU','bank','aa',a,'capture',500,'RUB','shop-b');
+        RAISE EXCEPTION 'Повтор изменил счёт';
+    EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+    END;
+    ASSERT NOT payment.receive_result('RU','bank','wrong','aa',a,'capture',500,'RUB',true,'shop-b','42');
+    ASSERT (SELECT review_reason='ACCOUNT_MISMATCH' FROM payment.webhooks WHERE provider_event_id='wrong');
+    ASSERT (SELECT capture_pending AND captured_minor=0 FROM payment.balances WHERE order_id=a);
+    ASSERT payment.receive_result('RU','bank','one','aa',a,'capture',500,'RUB',true,'shop-a','42');
+    ASSERT NOT payment.receive_result('RU','bank','two','aa',a,'capture',500,'RUB',true,'shop-a','42');
+    ASSERT NOT payment.receive_result('RU','bank','three','aa',a,'capture',500,'RUB',true,'shop-a','43');
+    ASSERT (SELECT review_reason='PROVIDER_REFERENCE_CONFLICT' FROM payment.webhooks WHERE provider_event_id='three');
+    ASSERT (SELECT count(*)=1 FROM payment.result_outbox WHERE stream_id=a);
+    ASSERT payment.reserve('RU','bank','bb',b,'capture',500,'RUB','shop-b');
+    ASSERT payment.receive_result('RU','bank','four','bb',b,'capture',500,'RUB',true,'shop-b','42');
+    ASSERT (SELECT count(*)=2 FROM payment.provider_results WHERE provider_operation_id='42');
+    BEGIN
+        PERFORM payment.reserve('RU','bank','refund-a',a,'refund',500,'RUB','shop-b');
+        RAISE EXCEPTION 'Возврат ушёл на другой счёт';
+    EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+    END;
+    ASSERT payment.reserve('RU','bank','refund-a',a,'refund',500,'RUB','shop-a');
+END $$;
+ROLLBACK;
