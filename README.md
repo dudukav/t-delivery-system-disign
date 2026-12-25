@@ -1,5 +1,7 @@
 # T-Delivery — System Design
 
+[Как собрать первый заказ](docs/README.md) · [Каталог и цена](docs/domains/catalog.md) · [Заказы](docs/domains/orders.md) · [Оплата и возвраты](docs/domains/payments.md) · [Доставка и ошибки](docs/flows/order-saga.md)
+
 ## Навигация
 
 | Раздел | Содержание |

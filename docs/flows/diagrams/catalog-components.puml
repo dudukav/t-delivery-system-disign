@@ -1,0 +1,48 @@
+@startuml
+skinparam dpi 160
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 15
+skinparam defaultFontColor #18354C
+skinparam ArrowColor #325A75
+skinparam ArrowFontSize 14
+skinparam ArrowFontColor #203F5B
+skinparam RoundCorner 12
+skinparam nodesep 42
+skinparam ranksep 44
+skinparam BackgroundColor white
+skinparam rectangle {
+    BackgroundColor #EAF2FA
+    BorderColor #7190A9
+}
+skinparam database {
+    BackgroundColor #E6F3F0
+    BorderColor #399286
+}
+skinparam queue {
+    BackgroundColor #FFF4DC
+    BorderColor #DDB66A
+}
+
+rectangle "Ресторан" as R
+rectangle "Приложение" as Client
+rectangle "Поиск и меню\nFastAPI" as Search #CDEAE6
+rectangle "Меню, цена и заказ\nDjango Core" as Core #CDEAE6
+database "PostgreSQL\nМеню и расчёты" as DB
+queue "Kafka" as K
+rectangle "Обработчик каталога" as Worker
+database "Redis\nСтоп-лист, версии и кэш" as Mask
+database "OpenSearch\nИндекс блюд" as Index
+rectangle "CDN" as Photos
+R -down-> Core : Правка меню
+Client -down-> Core : Расчёт цены\nи оформление
+Client -right-> Search : Запрос с фильтрами
+Client -up-> Photos : Фото блюда
+Core -down-> DB : Меню и событие\nв одной транзакции
+DB -down-> K : Издатель Core\nMenuChanged
+K -right-> Worker : Версии и контрольные точки
+Worker -up-> Mask : Наличие и свежесть
+Worker -up-> Index : Состав и цены
+Search -down-> Mask : Проверить доступность
+Search -down-> Index : Получить кандидатов
+@enduml
