@@ -118,6 +118,27 @@ class Capacity(unittest.TestCase):
         self.assertEqual(r["gps_per_s"], 10000)
         self.assertEqual(r["overload_cpu_zone"], 10)
 
+    def test_gps_storage_and_traffic(self):
+        base = forecast(5_000_000)
+        self.assertAlmostEqual(base["gps_mean_per_s"], 4500)
+        self.assertAlmostEqual(base["gps_http_mb_s"], 10)
+        self.assertAlmostEqual(base["gps_kafka_mean_gb"], 335.9232)
+        self.assertAlmostEqual(base["gps_kafka_peak_gb"], 1244.16)
+        large = forecast(5_000_000, Inputs(gps_event_bytes=600))
+        self.assertAlmostEqual(large["gps_kafka_peak_gb"], 3110.4)
+        self.assertEqual(large["gps_http_mb_s"], base["gps_http_mb_s"])
+        self.assertEqual(large["kafka_gb"], base["kafka_gb"])
+
+    def test_gps_retention_is_independent_of_business_events(self):
+        base = forecast(5_000_000)
+        short = forecast(5_000_000, Inputs(gps_hours=6, gps_http_bytes=900))
+        self.assertAlmostEqual(short["gps_http_mb_s"], 15)
+        self.assertEqual(short["kafka_gb"], base["kafka_gb"])
+        slow = forecast(1_500_000, Inputs(gps_seconds=5, broker_days=6, kafka_replicas=2))
+        for key in ("gps_kafka_mean_gb", "gps_kafka_peak_gb"):
+            self.assertAlmostEqual(short[key], base[key] / 4)
+            self.assertAlmostEqual(slow[key], base[key] * (3 / 5) * (2 / 3))
+
     def test_independent_retention(self):
         base = forecast(5_000_000)
         longer = forecast(5_000_000, Inputs(broker_days=6))
@@ -178,7 +199,9 @@ class Capacity(unittest.TestCase):
 
     def test_invalid_load(self):
         for args in (dict(peak=0), dict(online=.25), dict(copies=0),
-                     dict(loyalty=1.1), dict(repeat=-1), dict(peak=float("nan"))):
+                     dict(gps_hours=0), dict(gps_mean_share=1.1), dict(gps_event_bytes=0),
+                     dict(gps_http_bytes=0), dict(loyalty=1.1), dict(repeat=-1),
+                     dict(peak=float("nan"))):
             with self.assertRaises(ValueError):
                 Inputs(**args)
         with self.assertRaises(ValueError):
