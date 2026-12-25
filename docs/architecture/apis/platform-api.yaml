@@ -1,0 +1,329 @@
+openapi: 3.1.0
+info:
+  title: T-Delivery · Региональная платформа
+  version: 1.0.0
+  description: |
+    Внутренний API. В примерах используются фиктивные адреса и подпись.
+    Шлюз и балансировщик используют mTLS. Оператор входит через OAuth 2.0
+    с PKCE и MFA. Сервис проверяет его доступ к конкретному рынку и городу.
+servers:
+  - url: https://registry.example.invalid
+security:
+  - serviceIdentity: []
+paths:
+  /v1/markets/{marketId}/routing:
+    get:
+      operationId: getMarketRouting
+      summary: Получить подписанный снимок маршрутов рынка
+      description: |
+        Место вызова — фоновое обновление на региональном шлюзе.
+        Для каждого города указан шард новых котировок. Действующие заказы
+        сохраняют привязку к исходному шарду в региональном справочнике.
+        Шлюз проверяет подпись, рынок, срок, уникальность cityId и версию.
+        При той же ревизии можно продлить срок только для неизменных маршрутов.
+        Старая ревизия не заменяет новую. При ошибке шлюз сохраняет
+        предыдущий снимок до истечения срока. Снимок не даёт права записи.
+      parameters:
+        - $ref: '#/components/parameters/Market'
+      responses:
+        '200':
+          description: Полный снимок одного рынка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedRouting'
+              example:
+                payload:
+                  marketId: RU
+                  revision: 107
+                  expiresAt: '2026-12-19T15:05:00Z'
+                  routes:
+                    - cityId: msk
+                      shardId: ru-01
+                      writerEpoch: 18
+                      endpoint: https://ru-01.example.invalid
+                      policyVersion: 42
+                      maxNewOrdersPerSecond: 60
+                      acceptNewOrders: true
+                signature: ZXhhbXBsZQ
+                keyId: ru-routing-3
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/markets/{marketId}/policies/{cityId}:
+    put:
+      operationId: replaceCityPolicy
+      summary: Заменить правила приёма новых заказов в городе
+      description: |
+        Сервис сверяет If-Match с текущей policyVersion города.
+        Успешная запись создаёт новую версию, аудит и запись outbox
+        для CityPolicyChanged. Распространение по шлюзам асинхронно.
+        Откат создаёт следующую версию с прежними значениями.
+        При потере ответа или 412 консоль сверяет действующую политику
+        через служебный GET маршрутов. Запрещено затирать чужие правки
+        автоматическим повтором с новым If-Match.
+      security:
+        - operator: [city.policy.write]
+      parameters:
+        - $ref: '#/components/parameters/Market'
+        - name: cityId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/CityId'
+          example: msk
+        - name: If-Match
+          in: header
+          required: true
+          description: Версия политики города в кавычках. Первая версия видна в снимке маршрутов.
+          schema:
+            $ref: '#/components/schemas/PolicyTag'
+          example: '"42"'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Policy'
+            example:
+              maxNewOrdersPerSecond: 30
+              acceptNewOrders: true
+      responses:
+        '200':
+          description: Реестр сохранил новую версию политики. Применение на шлюзах проверяем отдельно.
+          headers:
+            ETag:
+              required: true
+              schema:
+                $ref: '#/components/schemas/PolicyTag'
+              example: '"43"'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyResult'
+              example:
+                marketId: RU
+                cityId: msk
+                maxNewOrdersPerSecond: 30
+                acceptNewOrders: true
+                policyVersion: 43
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          description: Нет действующего токена оператора
+          headers:
+            WWW-Authenticate:
+              required: true
+              schema: {type: string}
+              example: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: UNAUTHENTICATED, requestId: rq-11, retryable: false}
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '412':
+          description: Другой оператор уже изменил политику
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: POLICY_VERSION_CONFLICT, requestId: rq-12, retryable: false}
+        '428':
+          description: Отсутствует обязательный заголовок If-Match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: IF_MATCH_REQUIRED, requestId: rq-13, retryable: false}
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /readyz:
+    get:
+      operationId: checkReadiness
+      summary: Проверить готовность экземпляра к приёму трафика
+      servers:
+        - url: https://service.example.invalid
+      description: |
+        Балансировщик проверяет конкретный экземпляр по внутренней сети.
+        Сервис оценивает только обязательные зависимости своей роли.
+        Разрешение на запись он проверяет повторно при каждой операции.
+      responses:
+        '200':
+          description: Экземпляр можно включить в пул
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                additionalProperties: false
+                properties:
+                  ready: {type: boolean, const: true}
+              example: {ready: true}
+        '503':
+          description: Исключить экземпляр из пула и продолжить проверки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: NOT_READY, requestId: rq-14, retryable: true}
+
+components:
+  securitySchemes:
+    serviceIdentity:
+      type: mutualTLS
+      description: Удостоверение сервисной роли по клиентскому сертификату
+    operator:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://identity.example.invalid/authorize
+          tokenUrl: https://identity.example.invalid/token
+          scopes:
+            city.policy.write: Изменение политики доступного оператору города
+  parameters:
+    Market:
+      name: marketId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/MarketId'
+      example: RU
+  schemas:
+    MarketId:
+      type: string
+      enum: [RU, KZ, AE, TZ, LM]
+      description: LM — внутренний код рынка Ламбари.
+    CityId:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+    Version:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    PolicyTag:
+      type: string
+      pattern: '^"[1-9][0-9]*"$'
+    PolicyFields:
+      type: object
+      required: [maxNewOrdersPerSecond, acceptNewOrders]
+      properties:
+        maxNewOrdersPerSecond:
+          type: integer
+          minimum: 0
+          description: Общий лимит города для всех шлюзов. Ноль останавливает приём.
+        acceptNewOrders:
+          type: boolean
+          description: При false новые заказы закрыты независимо от лимита. Активные заказы продолжаются.
+    Policy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyFields'
+      unevaluatedProperties: false
+    PolicyResult:
+      allOf:
+        - $ref: '#/components/schemas/PolicyFields'
+      type: object
+      unevaluatedProperties: false
+      required: [marketId, cityId, policyVersion]
+      properties:
+        marketId:
+          $ref: '#/components/schemas/MarketId'
+        cityId:
+          $ref: '#/components/schemas/CityId'
+        policyVersion:
+          $ref: '#/components/schemas/Version'
+    Route:
+      allOf:
+        - $ref: '#/components/schemas/PolicyFields'
+      type: object
+      unevaluatedProperties: false
+      required: [cityId, shardId, writerEpoch, endpoint, policyVersion]
+      properties:
+        cityId:
+          $ref: '#/components/schemas/CityId'
+        shardId: {type: string, minLength: 1}
+        writerEpoch:
+          $ref: '#/components/schemas/Version'
+        endpoint:
+          type: string
+          format: uri
+          pattern: '^https://'
+        policyVersion:
+          $ref: '#/components/schemas/Version'
+    SignedRouting:
+      type: object
+      additionalProperties: false
+      required: [payload, signature, keyId]
+      properties:
+        payload:
+          type: object
+          additionalProperties: false
+          required: [marketId, revision, expiresAt, routes]
+          properties:
+            marketId:
+              $ref: '#/components/schemas/MarketId'
+            revision:
+              $ref: '#/components/schemas/Version'
+            expiresAt: {type: string, format: date-time}
+            routes:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/Route'
+        signature:
+          type: string
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Подпись канонического JSON поля payload (RFC 8785), в base64url без дополнения.
+        keyId:
+          type: string
+          minLength: 1
+          description: Идентификатор заранее доверенного ключа рынка.
+    Error:
+      type: object
+      required: [code, requestId, retryable]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, POLICY_VERSION_CONFLICT, IF_MATCH_REQUIRED, UNAVAILABLE, NOT_READY]
+        requestId: {type: string, minLength: 1}
+        retryable: {type: boolean}
+  responses:
+    Invalid:
+      description: Параметр или тело запроса нарушает контракт
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {code: INVALID_REQUEST, requestId: rq-15, retryable: false}
+    Denied:
+      description: У роли нет доступа к этому действию или рынку
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {code: FORBIDDEN, requestId: rq-16, retryable: false}
+    Missing:
+      description: Рынок или город отсутствует в реестре
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {code: NOT_FOUND, requestId: rq-17, retryable: false}
+    Unavailable:
+      description: Реестр временно недоступен. Повтор PUT сохраняет исходный If-Match.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {code: UNAVAILABLE, requestId: rq-18, retryable: true}

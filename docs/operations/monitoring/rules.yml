@@ -1,0 +1,229 @@
+groups:
+  - name: td_sli
+    interval: 1m
+    rules:
+      - record: td:slo_error_budget:ratio
+        expr: |
+          label_replace(vector(0.0005), "slo", "platform", "", "")
+          or label_replace(vector(0.0001), "slo", "payment", "", "")
+      - record: td:sli_bad:ratio5m
+        expr: |
+          sum by (market, slo, journey) (rate(td_sli_total{result="bad"}[5m]))
+          / (sum by (market, slo, journey) (rate(td_sli_total{result=~"good|bad"}[5m])) > 0)
+      - record: td:sli_burn:rate5m
+        expr: td:sli_bad:ratio5m / on (slo) group_left td:slo_error_budget:ratio
+      - record: td:sli_bad:ratio1h
+        expr: |
+          sum by (market, slo, journey) (rate(td_sli_total{result="bad"}[1h]))
+          / (sum by (market, slo, journey) (rate(td_sli_total{result=~"good|bad"}[1h])) > 0)
+      - record: td:sli_burn:rate1h
+        expr: td:sli_bad:ratio1h / on (slo) group_left td:slo_error_budget:ratio
+      - record: td:sli_bad:ratio30m
+        expr: |
+          sum by (market, slo, journey) (rate(td_sli_total{result="bad"}[30m]))
+          / (sum by (market, slo, journey) (rate(td_sli_total{result=~"good|bad"}[30m])) > 0)
+      - record: td:sli_burn:rate30m
+        expr: td:sli_bad:ratio30m / on (slo) group_left td:slo_error_budget:ratio
+      - record: td:sli_bad:ratio6h
+        expr: |
+          sum by (market, slo, journey) (rate(td_sli_total{result="bad"}[6h]))
+          / (sum by (market, slo, journey) (rate(td_sli_total{result=~"good|bad"}[6h])) > 0)
+      - record: td:sli_burn:rate6h
+        expr: td:sli_bad:ratio6h / on (slo) group_left td:slo_error_budget:ratio
+  - name: td_report
+    interval: 1h
+    rules:
+      - record: td:sli_bad:ratio28d
+        expr: |
+          sum by (market, slo, journey) (rate(td_sli_total{result="bad"}[28d]))
+          / (sum by (market, slo, journey) (rate(td_sli_total{result=~"good|bad"}[28d])) > 0)
+      - record: td:sli_budget_left:ratio28d
+        expr: 1 - (td:sli_bad:ratio28d / on (slo) group_left td:slo_error_budget:ratio)
+  - name: td_city
+    interval: 1m
+    rules:
+      - record: td:city_data:ready
+        expr: |
+          (max by (market, city) (td_city_enabled) == 1)
+          and (max by (market, city) (td_city_heartbeat_timestamp_seconds) > time() - 90)
+          and (count by (market, city) (
+            count by (market, city, outcome) (td_orders_final_total{outcome=~"delivered|canceled"})
+          ) == 2)
+          and count by (market, city) (td_orders_created_total)
+          and count by (market, city) (td_initial_eta_seconds_count)
+          and count by (market, city) (td_initial_eta_seconds_sum)
+          and count by (market, city) (td_delivery_seconds_count)
+          and count by (market, city) (td_delivery_seconds_sum)
+          and count by (market, city) (td_cancel_baseline_ratio)
+          and count by (market, city) (td_eta_baseline_seconds)
+      - alert: TDCityInventoryMissing
+        expr: |
+          (max by (market, city) (td_city_expected) == 1)
+          unless on (market, city) (max by (market, city) (td_city_enabled) == 1)
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'В справочнике нет активного города {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDCityDataMissing
+        expr: |
+          (max by (market, city) (td_city_enabled) == 1)
+          unless td:city_data:ready
+        for: 1m
+        labels: {severity: warning, team: sre}
+        annotations:
+          summary: 'Неполные данные города {{ $labels.city }} на рынке {{ $labels.market }}'
+      - record: td:final_orders:count15m
+        expr: sum by (market, city) (increase(td_orders_final_total[15m]))
+      - record: td:canceled:ratio15m
+        expr: |
+          sum by (market, city) (increase(td_orders_final_total{outcome="canceled"}[15m]))
+          / (td:final_orders:count15m > 0)
+      - record: td:eta:count15m
+        expr: sum by (market, city) (increase(td_initial_eta_seconds_count[15m]))
+      - record: td:eta:mean15m
+        expr: |
+          sum by (market, city) (increase(td_initial_eta_seconds_sum[15m]))
+          / (td:eta:count15m > 0)
+      - alert: TDCancellationsHigh
+        expr: |
+          (td:canceled:ratio15m > max by (market, city) (td_cancel_baseline_ratio) + 0.05)
+          and (td:final_orders:count15m >= 100)
+          and td:city_data:ready
+        for: 5m
+        labels: {severity: warning, team: city}
+        annotations:
+          summary: 'Доля отмен выросла более чем на 5 п. п. в городе {{ $labels.city }}'
+      - alert: TDEtaHigh
+        expr: |
+          (td:eta:mean15m > max by (market, city) (td_eta_baseline_seconds) * 1.2)
+          and (td:eta:count15m >= 100)
+          and td:city_data:ready
+        for: 5m
+        labels: {severity: warning, team: city}
+        annotations:
+          summary: 'Средний прогноз доставки вырос более чем на 20% в городе {{ $labels.city }}'
+  - name: td_alerts
+    interval: 1m
+    rules:
+      - alert: TDBurnFast
+        expr: (td:sli_burn:rate1h > 14.4) and (td:sli_burn:rate5m > 14.4)
+        for: 2m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Быстрый расход бюджета ошибок для {{ $labels.market }} / {{ $labels.journey }}'
+      - alert: TDBurnSlow
+        expr: (td:sli_burn:rate6h > 6) and (td:sli_burn:rate30m > 6)
+        for: 15m
+        labels: {severity: warning, team: sre}
+        annotations:
+          summary: 'Устойчивый расход бюджета ошибок для {{ $labels.market }} / {{ $labels.journey }}'
+      - alert: TDSliMissing
+        expr: |
+          (max by (market, slo, journey) (td_sli_expected) == 1)
+          unless on (market, slo, journey)
+          (
+            (max by (market, slo, journey) (td_sli_heartbeat_timestamp_seconds) > time() - 90)
+            and (count by (market, slo, journey) (
+              count by (market, slo, journey, result) (td_sli_total{result=~"good|bad"})
+            ) == 2)
+          )
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Пропали данные SLI для {{ $labels.market }} / {{ $labels.journey }}'
+      - alert: TDSliInventoryMissing
+        expr: absent(td_sli_expected) or absent(td_probe_expected) or absent(td_city_enabled) or absent(td_city_expected) or absent(td_dr_expected)
+        for: 2m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Недоступен справочник обязательных сигналов'
+      - alert: TDProbeFailed
+        expr: |
+          (max by (market, slo, journey) (td_probe_expected) == 1)
+          unless on (market, slo, journey)
+          (sum by (market, slo, journey) (
+            max by (market, slo, journey, observer) (
+              (td_probe_ok == 1) and (td_probe_result_timestamp_seconds > time() - 60)
+            )
+          ) >= 2)
+        for: 1m
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Нет двух успешных проверок для {{ $labels.market }} / {{ $labels.journey }}'
+      - alert: TDPaymentUnknown
+        expr: max by (market, provider) (td_payment_unknown_oldest_seconds) >= 300
+        labels: {severity: critical, team: payment}
+        annotations:
+          summary: 'Провайдер {{ $labels.provider }} не подтвердил итог платежа за 5 минут'
+      - alert: TDDuplicateEffect
+        expr: sum by (market, kind) (increase(td_duplicate_effects_total[5m])) > 0
+        labels: {severity: critical, team: payment}
+        annotations:
+          summary: 'Обнаружена повторная операция {{ $labels.kind }} на рынке {{ $labels.market }}'
+      - alert: TDOutboxLag
+        expr: max by (market, service) (td_outbox_oldest_seconds) >= 30
+        for: 1m
+        labels: {severity: warning, team: sre}
+        annotations:
+          summary: 'Публикация из {{ $labels.service }} отстаёт на 30 секунд или больше'
+      - alert: TDReplicaUnknown
+        expr: |
+          (max by (market, shard, database) (td_dr_expected) == 1)
+          unless (
+            max by (market, shard, database) (
+              (td_dr_lag_seconds >= 0)
+              and (td_dr_observed_timestamp_seconds > time() - 60)
+            )
+          )
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Нет свежей позиции резерва {{ $labels.database }} на шарде {{ $labels.shard }}'
+      - alert: TDReplicaDelay
+        expr: max by (market, shard) (td_dr_lag_seconds) >= 120
+        labels: {severity: warning, team: sre}
+        annotations:
+          summary: 'Резервная площадка отстаёт как минимум на 2 минуты'
+      - alert: TDWriteGuard
+        expr: max by (market, shard) (td_dr_lag_seconds) >= 240
+        labels: {severity: critical, team: sre}
+        annotations:
+          summary: 'Проверьте блокировку критичных записей на шарде {{ $labels.shard }}'
+      - alert: TDDispatchCancelPending
+        expr: max by (market, city) (td_cancel_pending_oldest_seconds) >= 120
+        labels: {severity: warning, team: logistics}
+        annotations:
+          summary: 'Отмена ждёт решения Matching уже 2 минуты в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDExpiredBenefitHold
+        expr: sum by (market, city) (td_expired_holds) > 0
+        for: 1m
+        labels: {severity: warning, team: core}
+        annotations:
+          summary: 'Есть просроченные резервы баллов в {{ $labels.market }} / {{ $labels.city }}'
+  - name: td_catalog
+    interval: 5s
+    rules:
+      - record: td:catalog_checkpoint_age:seconds
+        expr: |
+          time() - min by (market, city) (
+            td_catalog_checkpoint_timestamp_seconds
+            and (time() - timestamp(td_catalog_checkpoint_timestamp_seconds) < 15)
+          )
+      - alert: TDCatalogSignalMissing
+        expr: |
+          (
+            (max by (market, city) (td_city_enabled) == 1)
+            or on (market, city) (max by (market, city) (td_city_expected) == 1)
+          ) unless on (market, city) (td:catalog_checkpoint_age:seconds >= 0)
+        labels: {severity: critical, team: catalog}
+        annotations:
+          summary: 'Нет достоверной контрольной точки каталога в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDStopListLag
+        expr: td:catalog_checkpoint_age:seconds >= 20
+        labels: {severity: warning, team: catalog}
+        annotations:
+          summary: 'Стоп-лист не подтверждён 20 секунд в {{ $labels.market }} / {{ $labels.city }}'
+      - alert: TDCatalogDeadlineMissed
+        expr: sum by (market, city, kind) (increase(td_catalog_updates_late_total[5m])) > 0
+        labels: {severity: critical, team: catalog}
+        annotations:
+          summary: 'Нарушен срок обновления {{ $labels.kind }} в {{ $labels.market }} / {{ $labels.city }}'

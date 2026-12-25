@@ -1,0 +1,339 @@
+rule_files:
+  - rules.yml
+evaluation_interval: 1m
+group_eval_order: [td_sli, td_report, td_city, td_alerts]
+
+tests:
+  # Доля ошибок 0,2% в обоих потоках. Расход для оплаты равен 20, для заказов 4.
+  - interval: 1m
+    input_series:
+      - series: 'td_sli_total{market="TZ",slo="payment",journey="collect",result="good"}'
+        values: '0+998x80'
+      - series: 'td_sli_total{market="TZ",slo="payment",journey="collect",result="bad"}'
+        values: '0+2x80'
+      - series: 'td_sli_total{market="TZ",slo="platform",journey="checkout",result="good"}'
+        values: '0+998x80'
+      - series: 'td_sli_total{market="TZ",slo="platform",journey="checkout",result="bad"}'
+        values: '0+2x80'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: TDBurnFast
+        exp_alerts:
+          - exp_labels: {market: TZ, slo: payment, journey: collect, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Быстрый расход бюджета ошибок для TZ / collect'
+
+  # Рост ошибок до 0,4% исчерпывает бюджет платформы в 8 раз быстрее нормы.
+  - interval: 1m
+    input_series:
+      - series: 'td_sli_total{market="RU",slo="platform",journey="checkout",result="good"}'
+        values: '0+996x400'
+      - series: 'td_sli_total{market="RU",slo="platform",journey="checkout",result="bad"}'
+        values: '0+4x400'
+    alert_rule_test:
+      - eval_time: 390m
+        alertname: TDBurnSlow
+        exp_alerts:
+          - exp_labels: {market: RU, slo: platform, journey: checkout, severity: warning, team: sre}
+            exp_annotations:
+              summary: 'Устойчивый расход бюджета ошибок для RU / checkout'
+      - eval_time: 390m
+        alertname: TDBurnFast
+        exp_alerts: []
+
+  # Короткий всплеск уже закончился. За час доля ошибок ещё высока.
+  - interval: 1m
+    input_series:
+      - series: 'td_sli_total{market="AE",slo="platform",journey="checkout",result="good"}'
+        values: '0+90x45 4150+100x15'
+      - series: 'td_sli_total{market="AE",slo="platform",journey="checkout",result="bad"}'
+        values: '0+10x45 450+0x15'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: TDBurnFast
+        exp_alerts: []
+
+  # Приложение доступно без заказов. Для второго рынка нет показаний.
+  - interval: 1m
+    input_series:
+      - series: 'td_probe_expected{market="KZ",slo="platform",journey="checkout"}'
+        values: '1+0x10'
+      - series: 'td_sli_expected{market="KZ",slo="platform",journey="checkout"}'
+        values: '1+0x10'
+      - series: 'td_probe_expected{market="AE",slo="platform",journey="checkout"}'
+        values: '1+0x10'
+      - series: 'td_sli_expected{market="AE",slo="platform",journey="checkout"}'
+        values: '1+0x10'
+      - series: 'td_sli_heartbeat_timestamp_seconds{market="KZ",slo="platform",journey="checkout"}'
+        values: '0+60x10'
+      - series: 'td_sli_total{market="KZ",slo="platform",journey="checkout",result="good"}'
+        values: '0+0x10'
+      - series: 'td_sli_total{market="KZ",slo="platform",journey="checkout",result="bad"}'
+        values: '0+0x10'
+      - series: 'td_probe_ok{market="KZ",slo="platform",journey="checkout",observer="west"}'
+        values: '1+0x10'
+      - series: 'td_probe_ok{market="KZ",slo="platform",journey="checkout",observer="east"}'
+        values: '1+0x10'
+      - series: 'td_probe_result_timestamp_seconds{market="KZ",slo="platform",journey="checkout",observer="west"}'
+        values: '0+60x10'
+      - series: 'td_probe_result_timestamp_seconds{market="KZ",slo="platform",journey="checkout",observer="east"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: td:sli_bad:ratio5m
+        eval_time: 8m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: TDSliMissing
+        exp_alerts:
+          - exp_labels: {market: AE, slo: platform, journey: checkout, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Пропали данные SLI для AE / checkout'
+      - eval_time: 8m
+        alertname: TDProbeFailed
+        exp_alerts:
+          - exp_labels: {market: AE, slo: platform, journey: checkout, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Нет двух успешных проверок для AE / checkout'
+
+  # Два города. В одном отмены и ETA выросли, в другом слишком мало заказов.
+  - interval: 1m
+    input_series:
+      - series: 'td_orders_final_total{market="RU",city="a",outcome="delivered"}'
+        values: '0+80x25'
+      - series: 'td_city_enabled{market="RU",city="a"}'
+        values: '1+0x25'
+      - series: 'td_city_heartbeat_timestamp_seconds{market="RU",city="a"}'
+        values: '0+60x25'
+      - series: 'td_orders_created_total{market="RU",city="a"}'
+        values: '0+100x25'
+      - series: 'td_delivery_seconds_count{market="RU",city="a"}'
+        values: '0+80x25'
+      - series: 'td_delivery_seconds_sum{market="RU",city="a"}'
+        values: '0+144000x25'
+      - series: 'td_orders_final_total{market="RU",city="a",outcome="canceled"}'
+        values: '0+20x25'
+      - series: 'td_cancel_baseline_ratio{market="RU",city="a",job="baseline"}'
+        values: '0.1+0x25'
+      - series: 'td_initial_eta_seconds_sum{market="RU",city="a"}'
+        values: '0+250000x25'
+      - series: 'td_initial_eta_seconds_count{market="RU",city="a"}'
+        values: '0+100x25'
+      - series: 'td_eta_baseline_seconds{market="RU",city="a",job="baseline"}'
+        values: '1800+0x25'
+      - series: 'td_city_enabled{market="RU",city="b"}'
+        values: '1+0x25'
+      - series: 'td_city_heartbeat_timestamp_seconds{market="RU",city="b"}'
+        values: '0+60x25'
+      - series: 'td_orders_created_total{market="RU",city="b"}'
+        values: '0+1x25'
+      - series: 'td_delivery_seconds_count{market="RU",city="b"}'
+        values: '0+0x25'
+      - series: 'td_delivery_seconds_sum{market="RU",city="b"}'
+        values: '0+0x25'
+      - series: 'td_orders_final_total{market="RU",city="b",outcome="delivered"}'
+        values: '0+0x25'
+      - series: 'td_initial_eta_seconds_sum{market="RU",city="b"}'
+        values: '0+2500x25'
+      - series: 'td_initial_eta_seconds_count{market="RU",city="b"}'
+        values: '0+1x25'
+      - series: 'td_eta_baseline_seconds{market="RU",city="b"}'
+        values: '1800+0x25'
+      - series: 'td_orders_final_total{market="RU",city="b",outcome="canceled"}'
+        values: '0+1x25'
+      - series: 'td_cancel_baseline_ratio{market="RU",city="b"}'
+        values: '0.1+0x25'
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: TDCancellationsHigh
+        exp_alerts:
+          - exp_labels: {market: RU, city: a, severity: warning, team: city}
+            exp_annotations:
+              summary: 'Доля отмен выросла более чем на 5 п. п. в городе a'
+      - eval_time: 24m
+        alertname: TDEtaHigh
+        exp_alerts:
+          - exp_labels: {market: RU, city: a, severity: warning, team: city}
+            exp_annotations:
+              summary: 'Средний прогноз доставки вырос более чем на 20% в городе a'
+
+  - interval: 1m
+    input_series:
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="core"}'
+        values: '0+60x5'
+      - series: 'td_payment_unknown_oldest_seconds{market="TZ",provider="p"}'
+        values: '0+60x5'
+      - series: 'td_duplicate_effects_total{market="TZ",kind="capture"}'
+        values: '0 0 0 1 1 1'
+      - series: 'td_outbox_oldest_seconds{market="RU",service="core"}'
+        values: '0+15x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TDReplicaDelay
+        exp_alerts:
+          - exp_labels: {market: RU, shard: a, severity: warning, team: sre}
+            exp_annotations:
+              summary: 'Резервная площадка отстаёт как минимум на 2 минуты'
+      - eval_time: 3m
+        alertname: TDWriteGuard
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: TDWriteGuard
+        exp_alerts:
+          - exp_labels: {market: RU, shard: a, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Проверьте блокировку критичных записей на шарде a'
+      - eval_time: 5m
+        alertname: TDPaymentUnknown
+        exp_alerts:
+          - exp_labels: {market: TZ, provider: p, severity: critical, team: payment}
+            exp_annotations:
+              summary: 'Провайдер p не подтвердил итог платежа за 5 минут'
+      - eval_time: 5m
+        alertname: TDDuplicateEffect
+        exp_alerts:
+          - exp_labels: {market: TZ, kind: capture, severity: critical, team: payment}
+            exp_annotations:
+              summary: 'Обнаружена повторная операция capture на рынке TZ'
+      - eval_time: 5m
+        alertname: TDOutboxLag
+        exp_alerts:
+          - exp_labels: {market: RU, service: core, severity: warning, team: sre}
+            exp_annotations:
+              summary: 'Публикация из core отстаёт на 30 секунд или больше'
+      - eval_time: 5m
+        alertname: TDSliInventoryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Недоступен справочник обязательных сигналов'
+
+  # При полном успехе остаток бюджета равен единице. У рынка без трафика нет оценки.
+  - interval: 1m
+    input_series:
+      - series: 'td_sli_total{market="AE",slo="payment",journey="collect",result="good"}'
+        values: '0+100x60'
+      - series: 'td_sli_total{market="AE",slo="payment",journey="collect",result="bad"}'
+        values: '0+0x60'
+      - series: 'td_sli_total{market="TZ",slo="payment",journey="collect",result="good"}'
+        values: '0+0x60'
+      - series: 'td_sli_total{market="TZ",slo="payment",journey="collect",result="bad"}'
+        values: '0+0x60'
+    promql_expr_test:
+      - expr: td:sli_budget_left:ratio28d
+        eval_time: 60m
+        exp_samples:
+          - labels: 'td:sli_budget_left:ratio28d{market="AE",slo="payment",journey="collect"}'
+            value: 1
+
+  # Экспортёр отдаёт прежний успех двух зависших проб. Третьей точки недостаточно.
+  - interval: 1m
+    input_series:
+      - series: 'td_probe_expected{market="RU",slo="platform",journey="status"}'
+        values: '1+0x5'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="status",observer="a"}'
+        values: '1+0x5'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="status",observer="b"}'
+        values: '1+0x5'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="status",observer="c"}'
+        values: '1+0x5'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="status",observer="a"}'
+        values: '0+60x2 120+0x2'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="status",observer="b"}'
+        values: '0+60x2 120+0x2'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="status",observer="c"}'
+        values: '0+60x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TDProbeFailed
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TDProbeFailed
+        exp_alerts:
+          - exp_labels: {market: RU, slo: platform, journey: status, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Нет двух успешных проверок для RU / status'
+
+  # Одна БД перестала подтверждать позицию. Нулевое отставание второй БД не скрывает сбой.
+  - interval: 1m
+    input_series:
+      - series: 'td_dr_expected{market="RU",shard="a",database="payment"}'
+        values: '1+0x5'
+      - series: 'td_dr_expected{market="RU",shard="a",database="core"}'
+        values: '1+0x5'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="payment"}'
+        values: '0+0x5'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="core"}'
+        values: '0+0x5'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="a",database="payment"}'
+        values: '0+60x2 120+0x2'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="a",database="core"}'
+        values: '0+60x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TDReplicaUnknown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TDReplicaUnknown
+        exp_alerts:
+          - exp_labels: {market: RU, shard: a, database: payment, severity: critical, team: sre}
+            exp_annotations:
+              summary: 'Нет свежей позиции резерва payment на шарде a'
+
+  # Город без заказов публикует нули. Затем перестают поступать только прогнозы.
+  - interval: 1m
+    input_series:
+      - series: 'td_city_enabled{market="TZ",city="a"}'
+        values: '1+0x8'
+      - series: 'td_city_heartbeat_timestamp_seconds{market="TZ",city="a"}'
+        values: '0+60x8'
+      - series: 'td_orders_created_total{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_orders_final_total{market="TZ",city="a",outcome="canceled"}'
+        values: '0+0x8'
+      - series: 'td_orders_final_total{market="TZ",city="a",outcome="delivered"}'
+        values: '0+0x8'
+      - series: 'td_initial_eta_seconds_count{market="TZ",city="a"}'
+        values: '0+0x4 stale'
+      - series: 'td_initial_eta_seconds_sum{market="TZ",city="a"}'
+        values: '0+0x4 stale'
+      - series: 'td_delivery_seconds_count{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_delivery_seconds_sum{market="TZ",city="a"}'
+        values: '0+0x8'
+      - series: 'td_cancel_baseline_ratio{market="TZ",city="a"}'
+        values: '0.1+0x8'
+      - series: 'td_eta_baseline_seconds{market="TZ",city="a"}'
+        values: '1800+0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TDCityDataMissing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: TDCityDataMissing
+        exp_alerts:
+          - exp_labels: {market: TZ, city: a, severity: warning, team: sre}
+            exp_annotations:
+              summary: 'Неполные данные города a на рынке TZ'
+
+  - interval: 1m
+    input_series:
+      - series: 'td_cancel_pending_oldest_seconds{market="RU",city="kzn"}'
+        values: '0 119 120 0'
+      - series: 'td_expired_holds{market="RU",city="kzn"}'
+        values: '0 1 1 0'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: TDDispatchCancelPending, exp_alerts: []}
+      - {eval_time: 1m, alertname: TDExpiredBenefitHold, exp_alerts: []}
+      - eval_time: 2m
+        alertname: TDDispatchCancelPending
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: warning, team: logistics}
+            exp_annotations: {summary: 'Отмена ждёт решения Matching уже 2 минуты в RU / kzn'}
+      - eval_time: 2m
+        alertname: TDExpiredBenefitHold
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: warning, team: core}
+            exp_annotations: {summary: 'Есть просроченные резервы баллов в RU / kzn'}
+      - {eval_time: 3m, alertname: TDDispatchCancelPending, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDExpiredBenefitHold, exp_alerts: []}
