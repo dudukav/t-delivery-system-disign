@@ -71,3 +71,50 @@ tests:
           - exp_labels: {market: KZ, city: a, severity: critical, team: catalog}
             exp_annotations: {summary: 'Нет достоверной контрольной точки каталога в KZ / a'}
       - {eval_time: 30s, alertname: TDStopListLag, exp_alerts: []}
+
+  # Справочник потерял Казань вместе с контрольной точкой. Москва на связи.
+  - interval: 5s
+    input_series:
+      - series: 'td_city_expected{market="RU",city="kzn"}'
+        values: '1+0x36'
+      - series: 'td_city_expected{market="RU",city="msk"}'
+        values: '1+0x36'
+      - series: 'td_city_expected{market="RU",city="off"}'
+        values: '0+0x36'
+      - series: 'td_city_enabled{market="RU",city="kzn"}'
+        values: '1 1 stale _x33 1'
+      - series: 'td_city_enabled{market="RU",city="msk"}'
+        values: '1+0x36'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="kzn"}'
+        values: '0 5 stale _x33 180'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="msk"}'
+        values: '0+5x36'
+    alert_rule_test:
+      - {eval_time: 5s, alertname: TDCatalogSignalMissing, exp_alerts: []}
+      - eval_time: 2m
+        alertname: TDCatalogSignalMissing
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: critical, team: catalog}
+            exp_annotations: {summary: 'Нет достоверной контрольной точки каталога в RU / kzn'}
+      - eval_time: 2m
+        alertname: TDCityInventoryMissing
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: critical, team: sre}
+            exp_annotations: {summary: 'В справочнике нет активного города RU / kzn'}
+      - {eval_time: 3m, alertname: TDCatalogSignalMissing, exp_alerts: []}
+      - {eval_time: 3m, alertname: TDCityInventoryMissing, exp_alerts: []}
+
+  # Контрольная точка свежая. Потерян только ряд справочника.
+  - interval: 5s
+    input_series:
+      - series: 'td_city_expected{market="RU",city="kzn"}'
+        values: '1+0x24'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="kzn"}'
+        values: '0+5x24'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: TDCatalogSignalMissing, exp_alerts: []}
+      - eval_time: 2m
+        alertname: TDCityInventoryMissing
+        exp_alerts:
+          - exp_labels: {market: RU, city: kzn, severity: critical, team: sre}
+            exp_annotations: {summary: 'В справочнике нет активного города RU / kzn'}
