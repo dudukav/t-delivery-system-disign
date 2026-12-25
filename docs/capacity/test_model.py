@@ -63,6 +63,25 @@ class Capacity(unittest.TestCase):
         self.assertEqual(per_zone(cpu, x), 8)
         self.assertEqual(per_zone(cpu, Inputs(hot_market=.8)), 10)
 
+    def test_fixed_replay_plan(self):
+        for daily, orders, attempts, rounds, tail in (
+            (1_500_000, 91, 240, 1, 58),
+            (3_000_000, 181, 330, 0, 149),
+            (5_000_000, 301, 450, 0, 149),
+        ):
+            for repeat in (0, .15, 1):
+                with self.subTest(daily=daily, repeat=repeat):
+                    inputs = Inputs(repeat=repeat)
+                    r = forecast(daily, inputs)
+                    self.assertAlmostEqual(r["attempts"], r["peak"] * (1 + repeat))
+                    self.assertAlmostEqual(r["campaign_with_repeats"], daily / 864 * (1 + repeat))
+                    self.assertEqual(r["unique_with_reserve"], orders)
+                    self.assertEqual(r["overload_attempts"], attempts)
+                    self.assertEqual((r["replay_rounds"], r["replay_tail"]), (rounds, tail))
+                    self.assertEqual(orders * (1 + rounds) + tail, attempts)
+                    cpu = app_cpu(orders, attempts, inputs)
+                    self.assertEqual(r["overload_cpu_zone"], per_zone(cpu, inputs))
+
     def test_local_mix_and_skew(self):
         self.assertAlmostEqual(forecast(21_600, Inputs(online=.75, captures=.05))["psp"], .84)
         self.assertEqual(forecast(5_000_000)["market_api_vcpu"], 21)

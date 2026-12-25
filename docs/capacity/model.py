@@ -5,6 +5,9 @@ from dataclasses import asdict, dataclass
 from math import ceil, isfinite
 from pathlib import Path
 
+# В контрольном всплеске на верхней ступени 450 попыток на 301 заказ.
+STRESS_REPLAYS = 450 - 301
+
 
 @dataclass(frozen=True)
 class Inputs:
@@ -130,7 +133,8 @@ def forecast(daily, x=Inputs()):
     campaign_cpu = app_cpu(campaign, campaign_attempts, x)
     campaign_orders = campaign * 900
     stress_unique = ceil(peak * 1.3)
-    stress_attempts = stress_unique + 149
+    stress_attempts = stress_unique + STRESS_REPLAYS
+    rounds, tail = divmod(STRESS_REPLAYS, stress_unique)
     # Повторы не создают новых проводок. Пересчёт заменяет резерв целиком.
     holds = peak * x.loyalty
     adjustments = holds * x.revisions
@@ -184,6 +188,8 @@ def forecast(daily, x=Inputs()):
         gps_per_s=x.couriers / x.gps_seconds,
         recovery_deliveries=events * 1.5 * x.fanout,
         overload_attempts=stress_attempts,
+        replay_rounds=rounds,
+        replay_tail=tail,
         overload_cpu_zone=per_zone(app_cpu(stress_unique, stress_attempts, x), x),
     )
 
