@@ -55,6 +55,7 @@ class ProjectExamples(unittest.TestCase):
         self.assertEqual(request['quoteId'], quote['quoteId'])
         self.assertEqual(order['orderId'], event['orderId'])
         self.assertEqual((bank['kind'], bank['result']), ('capture', 'SUCCEEDED'))
+        self.assertIn("'" + bank['providerOperationId'] + "'", document('flows/checkout-example.sql'))
         self.assertEqual(event['type'], 'PaymentCaptured')
         self.assertEqual(bank['operationId'], event['payload']['operationId'])
         self.assertEqual(event['payload']['purpose'], 'ORDER')
