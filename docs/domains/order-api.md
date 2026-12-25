@@ -18,7 +18,7 @@ HTTP-команды используют `Idempotency-Key`. Уникальнос
 | Участник · `GET /v1/orders/{id}` и WSS `/v1/orders/{id}/updates` | Снимок `orderId, version, status, paymentStatus, amountMinor, currency, actions` и поля роли. Подписка продолжает с версии снимка. При пропуске версии клиента возвращаем к чтению снимка. Координаты имеют отдельный номер и поколение. |
 | Ресторан · `POST /v1/orders/{id}/decisions` | `expectedVersion, decision`. Для `ACCEPT` передаём `readyAt`, для `REJECT` — причину, для `REDUCE` — оставшиеся `items[{lineId,quantity}]`. `200` с новым состоянием, для частичного заказа с `revision, amountMinor, expiresAt`. Разрешение готовить приходит отдельным событием. |
 | Клиент · `POST /v1/orders/{id}/amendments/{rev}/decision` | `expectedVersion, decision`, для принятия `amountMinor`. `200` с решением, `409` при пропуске срока или смене редакции. Если пересчитанный итог вырос, Core отменяет исходный заказ и предлагает новую котировку. |
-| Ресторан · `POST /v1/orders/{id}/ready` | `expectedVersion, ready: true`. `200 READY` после разрешения готовить, `409` при недопустимом переходе. |
+| Ресторан · `POST /v1/orders/{id}/ready` | `expectedVersion, ready: true`. `200 READY` после разрешения готовить, `409` при недопустимом переходе. После назначения в снимке ресторана доступны `assignmentId, generation`. [QR-код для выдачи](logistics.md#как-ресторан-выдаёт-заказ) ресторан запрашивает отдельно у Matching. |
 | Клиент · `POST /v1/orders/{id}/cancellations` | `expectedVersion, reason`. `200 CANCELED` для локальной отмены, `202 CANCEL_PENDING` после записи `DispatchRequested` до решения Matching. После выдачи `409` и дальнейшие действия через поддержку. |
 | Курьер · `POST /v1/orders/{id}/deliveries` | `expectedVersion, assignmentId, proofRef`, для наличных `cashMinor`. `200 DELIVERED` при подтверждённом заборе, `202` при ожидании `PickupConfirmed`. Повтор использует тот же ключ и доказательство, старое назначение отклоняется. |
 | Поддержка · `GET /v1/payments/{id}` либо `GET /v1/payments?orderId=…` | Платёж, `purpose`, сумма, валюта, доступный остаток и операции. Клиент видит статус собственных денег через `GET /v1/orders/{id}`. |
@@ -71,7 +71,7 @@ erDiagram
 | --- | --- |
 | Core → Payment · `PaymentStart`, `CaptureRequested` | Рынок, `attemptId`, утверждённая `revision`, сумма и валюта. Идентификатор финансовой операции создаётся до возможной отправки. |
 | Payment → Core · `PaymentAuthorized`, `PaymentCaptured`, `RefundSettled` | Совпадение попытки, цели и суммы. Если оплаченный заказ уже закрыт или срок резерва прошёл, поздний успех ведёт к компенсации. |
-| Core ↔ Matching · `DispatchRequested`, `CancelDispatch`, `PickupConfirmed`, `DispatchCanceled` | Поиск после разрешения готовить. Запоздалый запуск не открывает отменённое задание, при выдаче обязательно актуальное поколение. |
+| Core ↔ Matching · `DispatchRequested`, `OrderReady`, `AssignmentAccepted`, `CancelDispatch`, `PickupConfirmed`, `DispatchCanceled` | Поиск после разрешения готовить. Запоздалый запуск не открывает отменённое задание. Для выдачи нужны готовность и актуальное поколение назначения. |
 | Core → расчёты · `OrderDelivered` | Версия и один факт доставки. Для наличных ждём сверку, для пересчёта используем оплаченный снимок и факты возвратов. |
 
 ### Контрольные сценарии

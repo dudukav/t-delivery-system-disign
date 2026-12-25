@@ -44,6 +44,30 @@ class ProjectExamples(unittest.TestCase):
         public.add('POST /payments/webhooks/{market}/{provider}')
         self.assertSetEqual(overview, public)
 
+    def test_handoff_in_order_timeline_and_diagram(self):
+        rows = document('domains/orders.md').splitlines()
+        issue, pickup = [line for line in rows if 'POST /v1/assignments/d7/' in line]
+
+        def stamp(value):
+            return datetime.strptime(value, '%H:%M:%S')
+
+        start, end = map(stamp, re.findall(r'\d\d:\d\d:\d\d', issue))
+        scan = stamp(pickup.split('|')[1].strip())
+        self.assertEqual((end - start).total_seconds(), 60)
+        self.assertLessEqual(start, scan)
+        self.assertLess(scan, end)
+        routes = methods('domains/logistics.md')
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        diagram = next(block for block in re.findall(r'```mermaid\n(.*?)```', readme, re.S)
+                       if block.strip().startswith('sequenceDiagram') and 'PickupConfirmed' in block)
+        offset = 0
+        for row, action in [(issue, 'handoff-permits'), (pickup, 'pickups')]:
+            path = 'POST /v1/assignments/{id}/' + action
+            self.assertIn(path.replace('{id}', 'd7'), row)
+            self.assertIn(path.replace(' /v1/', ' /'), routes)
+            offset = diagram.index(path, offset) + len(path)
+        self.assertIn('PickupConfirmed', diagram[offset:])
+
     def test_quote_order_and_capture(self):
         quote = example('domains/catalog.md', 'goodsMinor')
         request = example('domains/orders.md', 'paymentKind')

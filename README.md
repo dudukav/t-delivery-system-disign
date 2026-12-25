@@ -2,16 +2,23 @@
 
 ## Общая схема
 
+[![Схема T-Delivery в Unidraw от поиска блюда до выдачи заказа и отслеживания курьера](docs/architecture/unidraw-overview.jpg)](docs/architecture/unidraw-overview.jpg)
+
+[Открыть скриншот Unidraw в полном размере](docs/architecture/unidraw-overview.jpg) · [UML-диаграмма заказа](#заказ-с-оплатой-картой) · [Проследить один заказ](docs/architecture/order-walkthrough.md)
+
+<details>
+<summary>Общая схема в Mermaid</summary>
+
 ```mermaid
 flowchart TB
     Client([Клиент]) <-->|Заказ и карта| GW["API Gateway<br/>HTTPS и WSS через L7"]
-    Kitchen([Ресторан]) <-->|Меню и заказ| GW
+    Kitchen([Ресторан]) <-->|Меню, заказ и выдача| GW
     Courier([Курьер]) <-->|Доставка и GPS| GW
 
     GW -->|Поиск| Search["Catalog Search<br/>FastAPI"]
     GW -->|Заказ и меню| Core["Django Core<br/>Цена, заказ и баллы"]
     GW -->|Координаты| Track["Tracking<br/>FastAPI"]
-    GW -->|Отклик и забор| Match["Matching<br/>Назначение курьера"]
+    GW -->|Отклик, разрешение и забор| Match["Matching<br/>Назначение и выдача"]
 
     Search -->|Поиск блюд| Index[(OpenSearch)]
     Search -->|Наличие| Mask[("Redis<br/>Стоп-лист")]
@@ -35,9 +42,11 @@ flowchart TB
     Fan -->|WSS| Map([Карта клиента])
 ```
 
+</details>
+
 Показана площадка страны ресторана. Овал обозначает участника, прямоугольник — сервис или брокер, цилиндр — хранилище. Сплошные стрелки показывают запросы и передачу данных, пунктирные — сообщения через Kafka. Два наконечника означают обмен в обе стороны.
 
-[UML-диаграмма заказа](#заказ-с-оплатой-картой) · [Проследить один заказ](docs/architecture/order-walkthrough.md) · [Запросы и события](docs/architecture/c4-container.md) · [Запустить пример в PostgreSQL](docs/domains/orders.md#проверка-на-своём-компьютере)
+[Запросы и события](docs/architecture/c4-container.md) · [Запустить пример в PostgreSQL](docs/domains/orders.md#проверка-на-своём-компьютере)
 
 ## Что происходит с заказом
 
@@ -94,7 +103,12 @@ sequenceDiagram
             D->>M: Принять заказ
             M-)O: AssignmentAccepted
         end
-        D->>M: Подтвердить забор с разрешением кухни
+        O-->>R: Номер назначения и поколение
+        R->>M: POST /v1/assignments/{id}/handoff-permits
+        M-->>R: 201, одноразовый код и срок действия
+        R->>D: Показать QR-код при выдаче
+        D->>M: POST /v1/assignments/{id}/pickups
+        M-->>D: 200, подтверждение забора
         M-)O: PickupConfirmed
         D->>O: Подтвердить вручение
         O-->>C: Заказ доставлен
@@ -115,7 +129,7 @@ sequenceDiagram
     end
 ```
 
-[Если банк не ответил](docs/flows/order-saga.md#банк-отклонил-оплату-или-не-ответил) · [Если клиент получил 202 вместо номера](docs/architecture/order-walkthrough.md) · [Проверки отмены и повторов](docs/flows/saga-test.sql)
+[Если банк не ответил](docs/flows/order-saga.md#банк-отклонил-оплату-или-не-ответил) · [Если клиент получил 202 вместо номера](docs/architecture/order-walkthrough.md) · [Выдача по QR-коду](docs/domains/logistics.md#как-ресторан-выдаёт-заказ) · [Проверки отмены и повторов](docs/flows/saga-test.sql)
 
 ## Как растёт платформа
 

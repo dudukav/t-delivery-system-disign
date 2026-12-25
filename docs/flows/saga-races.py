@@ -173,12 +173,21 @@ if __name__ == '__main__':
         print('PASS customer cancellation and bank, cancel first:', cancel_first)
 
     for winner, loser, state in [('CANCEL','START','CANCELED'), ('START','CANCEL','CANCELED'),
-                                 ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED')]:
+                                 ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED'),
+                                 ('CONFIRM','REVOKE','PICKED_UP'), ('REVOKE','CONFIRM','CANCELED'),
+                                 ('CONFIRM','CONFIRM','PICKED_UP')]:
         oid = uuid.uuid4()
         def dispatch(action):
             return f"matching.decide('{oid}','{action}')"
-        if 'GRANT' in (winner, loser):
+        if 'START' not in (winner, loser):
             sql('SELECT ' + dispatch('START'))
-        assert race(dispatch(winner), dispatch(loser))[1] == state
+        if 'CONFIRM' in (winner, loser):
+            sql('SELECT ' + dispatch('GRANT'))
+            assert sql('SELECT ' + dispatch('CANCEL')) == 'GRANTED'
+        first, second = race(dispatch(winner), dispatch(loser))
+        assert second == state
+        if 'CONFIRM' in (winner, loser):
+            assert first == state
+            assert sql('SELECT ' + dispatch('CANCEL')) == state
         assert sql('SELECT ' + dispatch('START')) == state
         print('PASS dispatch', winner, loser)
