@@ -253,3 +253,93 @@ BEGIN
         VALUES (op, id, seq, body);
     RETURN true;
 END $$;
+-- Частичный заказ с картой. По одному предложению на версию заказа.
+-- Зарезервированную сумму и срок берём из подтверждённых записей Core.
+CREATE TABLE core.amendments (
+    order_id uuid NOT NULL REFERENCES core.orders,
+    revision bigint NOT NULL,
+    authorized_minor bigint NOT NULL CHECK (authorized_minor > 0),
+    proposed_minor bigint NOT NULL CHECK (proposed_minor > 0 AND proposed_minor <= authorized_minor),
+    valid_until timestamptz NOT NULL,
+    hold_state text NOT NULL DEFAULT 'HELD' CHECK (hold_state IN ('HELD','RELEASED')),
+    PRIMARY KEY (order_id, revision)
+);
+
+CREATE FUNCTION core.offer_amendment(id uuid, expected bigint, authorized bigint, proposed bigint,
+                                    deadline timestamptz) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE rev bigint;
+BEGIN
+    UPDATE core.orders SET status='AMENDMENT_PENDING', version=version+1
+      WHERE order_id=id AND version=expected AND status='RESTAURANT_PENDING'
+      RETURNING version INTO rev;
+    IF NOT FOUND THEN RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE='P1003'; END IF;
+    INSERT INTO core.amendments(order_id,revision,authorized_minor,proposed_minor,valid_until)
+      VALUES(id,rev,authorized,proposed,deadline);
+    INSERT INTO core.outbox(stream_id,stream_seq,payload)
+      VALUES(id,rev,jsonb_build_object('type','AmendmentOffered','revision',rev,
+                                      'amountMinor',proposed,'validUntil',deadline));
+    RETURN rev;
+END $$;
+
+CREATE FUNCTION core.resolve_amendment(id uuid, rev bigint, decision text, agreed_minor bigint DEFAULT NULL)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE proposal core.amendments%ROWTYPE; expired boolean; result text; msg jsonb;
+BEGIN
+    IF decision IS NULL OR decision NOT IN ('ACCEPT','DECLINE','EXPIRE') THEN
+        RAISE EXCEPTION 'INVALID_DECISION' USING ERRCODE='P1006';
+    END IF;
+    PERFORM 1 FROM core.orders WHERE order_id=id AND version=rev AND status='AMENDMENT_PENDING'
+      FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'VERSION_CONFLICT' USING ERRCODE='P1003'; END IF;
+    SELECT * INTO STRICT proposal FROM core.amendments WHERE order_id=id AND revision=rev FOR UPDATE;
+    -- now() вернул бы время начала транзакции до ожидания блокировки.
+    expired := clock_timestamp() >= proposal.valid_until;
+    IF decision='EXPIRE' AND NOT expired THEN RETURN 'AMENDMENT_PENDING'; END IF;
+    IF decision='ACCEPT' AND NOT expired THEN
+        IF agreed_minor IS DISTINCT FROM proposal.proposed_minor THEN
+            RAISE EXCEPTION 'AMOUNT_CONFLICT' USING ERRCODE='P1004';
+        END IF;
+        result := 'ACCEPTED_AWAITING_CAPTURE';
+        msg := jsonb_build_object('type','CaptureRequested','amountMinor',agreed_minor);
+    ELSE
+        result := 'CANCELED';
+        UPDATE core.amendments SET hold_state='RELEASED' WHERE order_id=id AND revision=rev;
+        msg := jsonb_build_object('type','VoidRequested');
+    END IF;
+    UPDATE core.orders SET status=result,version=rev+1 WHERE order_id=id;
+    INSERT INTO core.outbox(stream_id,stream_seq,payload)
+      VALUES(id,rev+1,msg || jsonb_build_object('revision',rev));
+    RETURN result;
+END $$;
+
+-- Один цикл поиска на заказ. Поколения предложений меняются внутри него.
+-- Минимальная модель локального решения Matching до выдачи.
+CREATE SCHEMA matching;
+CREATE TABLE matching.dispatches (
+    order_id uuid PRIMARY KEY,
+    state text NOT NULL CHECK (state IN ('SEARCHING','CANCELED','GRANTED','PICKED_UP'))
+);
+CREATE FUNCTION matching.decide(id uuid, action text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE current_state text; result text;
+BEGIN
+    IF action IS NULL OR action NOT IN ('START','CANCEL','GRANT','CONFIRM','REVOKE') THEN
+        RAISE EXCEPTION 'INVALID_ACTION' USING ERRCODE='P1006';
+    END IF;
+    IF action IN ('START','CANCEL') THEN
+        INSERT INTO matching.dispatches VALUES(id, CASE action WHEN 'CANCEL' THEN 'CANCELED'
+                                                               ELSE 'SEARCHING' END)
+            ON CONFLICT DO NOTHING;
+    END IF;
+    SELECT state INTO STRICT current_state FROM matching.dispatches WHERE order_id=id FOR UPDATE;
+    -- GRANT уже прошёл проверки готовности и поколения. REVOKE требует сверки с кухней.
+    result := CASE
+        WHEN current_state='SEARCHING' AND action='CANCEL' THEN 'CANCELED'
+        WHEN current_state='SEARCHING' AND action='GRANT' THEN 'GRANTED'
+        WHEN current_state='GRANTED' AND action='CONFIRM' THEN 'PICKED_UP'
+        WHEN current_state='GRANTED' AND action='REVOKE' THEN 'CANCELED'
+        ELSE current_state END;
+    IF result <> current_state THEN
+        UPDATE matching.dispatches SET state=result WHERE order_id=id;
+    END IF;
+    RETURN result;
+END $$;

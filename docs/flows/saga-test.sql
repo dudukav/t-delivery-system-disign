@@ -1,4 +1,4 @@
--- Запуск после saga.sql в пустой тестовой базе. Каждый из трёх тестов откатывает свои изменения.
+-- Запуск после saga.sql в пустой тестовой базе. Каждый тест откатывает свои изменения.
 BEGIN;
 SET LOCAL plpgsql.check_asserts = on;
 DO $$
@@ -179,5 +179,60 @@ BEGIN
             FROM payment.result_outbox WHERE stream_id=o);
     ASSERT (SELECT captured_minor=900 AND refunded_minor=300 AND result_seq=2
             FROM payment.balances WHERE order_id=o);
+END $$;
+ROLLBACK;
+
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE
+    o uuid := core.checkout('RU','user','partial','partial','hash');
+    v bigint := core.advance(o,1,'RESTAURANT_PENDING');
+    deadline timestamptz := clock_timestamp() + interval '2 minutes';
+BEGIN
+    BEGIN
+        PERFORM core.offer_amendment(o,v,85000,95000,deadline);
+        RAISE EXCEPTION 'Превышена сумма авторизации';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    ASSERT core.offer_amendment(o,v,85000,75000,deadline)=3;
+    ASSERT core.resolve_amendment(o,3,'EXPIRE')='AMENDMENT_PENDING';
+    BEGIN
+        PERFORM core.resolve_amendment(o,3,'ACCEPT',85000);
+        RAISE EXCEPTION 'Подмена суммы';
+    EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+    END;
+    ASSERT core.resolve_amendment(o,3,'ACCEPT',75000)='ACCEPTED_AWAITING_CAPTURE';
+    ASSERT (SELECT payload->>'type'='CaptureRequested' AND payload->>'amountMinor'='75000'
+            FROM core.outbox WHERE stream_id=o AND stream_seq=4);
+    o := core.checkout('RU','user','expired','expired','hash');
+    v := core.advance(o,1,'RESTAURANT_PENDING');
+    ASSERT core.offer_amendment(o,v,85000,75000,clock_timestamp())=3;
+    ASSERT core.resolve_amendment(o,3,'ACCEPT',75000)='CANCELED';
+    ASSERT (SELECT hold_state='RELEASED' FROM core.amendments WHERE order_id=o);
+    ASSERT (SELECT payload->>'type'='VoidRequested' FROM core.outbox WHERE stream_id=o AND stream_seq=4);
+    ASSERT NOT EXISTS(SELECT FROM core.outbox WHERE stream_id=o AND payload->>'type'='CaptureRequested');
+END $$;
+ROLLBACK;
+
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE o uuid := gen_random_uuid();
+BEGIN
+    ASSERT matching.decide(o,'CANCEL')='CANCELED';
+    ASSERT matching.decide(o,'START')='CANCELED';
+    ASSERT matching.decide(o,'GRANT')='CANCELED';
+    o := gen_random_uuid();
+    ASSERT matching.decide(o,'START')='SEARCHING';
+    ASSERT matching.decide(o,'GRANT')='GRANTED';
+    ASSERT matching.decide(o,'CANCEL')='GRANTED';
+    ASSERT matching.decide(o,'CONFIRM')='PICKED_UP';
+    ASSERT matching.decide(o,'CANCEL')='PICKED_UP';
+    o := gen_random_uuid();
+    ASSERT matching.decide(o,'START')='SEARCHING';
+    ASSERT matching.decide(o,'GRANT')='GRANTED';
+    ASSERT matching.decide(o,'REVOKE')='CANCELED';
+    ASSERT matching.decide(o,'START')='CANCELED';
 END $$;
 ROLLBACK;
