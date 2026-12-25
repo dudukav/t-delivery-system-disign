@@ -21,6 +21,7 @@ tests:
             exp_annotations: {summary: 'Стоп-лист не подтверждён 20 секунд в RU / kzn'}
       - {eval_time: 25s, alertname: TDCatalogDeadlineMissed, exp_alerts: []}
       - {eval_time: 30s, alertname: TDStopListLag, exp_alerts: []}
+      - {eval_time: 30s, alertname: TDCatalogSignalMissing, exp_alerts: []}
       - eval_time: 30s
         alertname: TDCatalogDeadlineMissed
         exp_alerts:
@@ -53,3 +54,20 @@ tests:
             exp_annotations: {summary: 'Нет достоверной контрольной точки каталога в RU / kzn'}
       - {eval_time: 20s, alertname: TDStopListLag, exp_alerts: []}
       - {eval_time: 25s, alertname: TDCatalogSignalMissing, exp_alerts: []}
+
+  # В обоих рынках есть город с одним и тем же кодом. Данные поступают только из RU.
+  - interval: 5s
+    input_series:
+      - series: 'td_city_enabled{market="RU",city="a"}'
+        values: '1+0x6'
+      - series: 'td_city_enabled{market="KZ",city="a"}'
+        values: '1+0x6'
+      - series: 'td_catalog_checkpoint_timestamp_seconds{market="RU",city="a"}'
+        values: '0+5x6'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: TDCatalogSignalMissing
+        exp_alerts:
+          - exp_labels: {market: KZ, city: a, severity: critical, team: catalog}
+            exp_annotations: {summary: 'Нет достоверной контрольной точки каталога в KZ / a'}
+      - {eval_time: 30s, alertname: TDStopListLag, exp_alerts: []}

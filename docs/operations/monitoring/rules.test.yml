@@ -159,7 +159,7 @@ tests:
 
   - interval: 1m
     input_series:
-      - series: 'td_dr_lag_seconds{market="RU",shard="a"}'
+      - series: 'td_dr_lag_seconds{market="RU",shard="a",database="core"}'
         values: '0+60x5'
       - series: 'td_payment_unknown_oldest_seconds{market="TZ",provider="p"}'
         values: '0+60x5'
