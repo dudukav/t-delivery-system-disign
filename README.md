@@ -1,8 +1,43 @@
 # T-Delivery · архитектура доставки еды
 
-[![Путь заказа от поиска блюда до вручения. Под схемой есть разбор каждого шага.](docs/architecture/overview.svg)](docs/architecture/overview.svg)
+## Общая схема
 
-[Увеличить схему](docs/architecture/overview.svg) · [Проследить один заказ](docs/architecture/order-walkthrough.md) · [Открыть последовательность вызовов](docs/flows/diagrams/order-delivery.png) · [Запустить пример в PostgreSQL](docs/domains/orders.md#проверка-на-своём-компьютере)
+```mermaid
+flowchart TB
+    Client([Клиент]) <-->|Заказ и карта| GW["API Gateway<br/>HTTPS и WSS через L7"]
+    Kitchen([Ресторан]) <-->|Меню и заказ| GW
+    Courier([Курьер]) <-->|Доставка и GPS| GW
+
+    GW -->|Поиск| Search["Catalog Search<br/>FastAPI"]
+    GW -->|Заказ и меню| Core["Django Core<br/>Цена, заказ и баллы"]
+    GW -->|Координаты| Track["Tracking<br/>FastAPI"]
+    GW -->|Отклик и забор| Match["Matching<br/>Назначение курьера"]
+
+    Search -->|Поиск блюд| Index[(OpenSearch)]
+    Search -->|Наличие| Mask[("Redis<br/>Стоп-лист")]
+    Core -->|Транзакция| Orders[("PostgreSQL<br/>Заказы и outbox")]
+    Orders -->|WAL| Replica[("Реплика<br/>Резервный ЦОД")]
+    Core <-.->|Команды и события| Bus["Kafka<br/>Заказы"]
+    Bus -.->|MenuChanged| Worker["Обновление меню"]
+    Worker -->|Запреты| Mask
+    Worker -->|Индекс| Index
+    Bus <-.->|Платежи| Pay["Payment<br/>Оплата и возвраты"]
+    Pay -->|Операции| Money[("PostgreSQL<br/>Платежи")]
+    Pay <-->|Запрос и webhook<br/>через L7| Bank(["Банк или M-Pesa"])
+    Bus <-.->|Назначение и забор| Match
+    Match -->|Рейсы и слоты| Trips[("PostgreSQL<br/>Доставка")]
+
+    Track -.->|Точки| GPS["Kafka GPS"]
+    GPS -.->|Поток координат| Geo["Tracking<br/>Позиция и ETA"]
+    Geo -->|Запись| Positions[("Redis<br/>Геоданные")]
+    Match -->|Кто рядом| Positions
+    Positions -->|Позиция| Fan["Подписки<br/>через шлюз"]
+    Fan -->|WSS| Map([Карта клиента])
+```
+
+Показана площадка страны ресторана. Овал обозначает участника, прямоугольник — сервис или брокер, цилиндр — хранилище. Сплошные стрелки показывают запросы и передачу данных, пунктирные — сообщения через Kafka. Два наконечника означают обмен в обе стороны.
+
+[UML-диаграмма заказа](#заказ-с-оплатой-картой) · [Проследить один заказ](docs/architecture/order-walkthrough.md) · [Запросы и события](docs/architecture/c4-container.md) · [Запустить пример в PostgreSQL](docs/domains/orders.md#проверка-на-своём-компьютере)
 
 ## Что происходит с заказом
 
@@ -13,6 +48,74 @@
 3. **Доставка.** Matching закрепляет место в рейсе. Курьер забирает готовый заказ по одноразовому разрешению. Tracking передаёт позицию и прогноз на карту. После вручения Core фиксирует доставку, а Payment рассчитывает выплаты ресторану и курьеру.
 
 Если кухня убрала суп до готовки, скидка пропадает. С согласия клиента с карты спишут 750 ₽, а оставшиеся 400 ₽ разблокируют. Если суп пропал из уже оплаченной доставки, клиенту вернут **437,33 ₽ и 21 балл**. [Почему суммы разные](docs/architecture/order-walkthrough.md#почему-суммы-за-суп-разные).
+
+## Заказ с оплатой картой
+
+На диаграмме последовательности показаны участники и их действия. Запросы приложений проходят через API Gateway. Core, Payment и Matching обмениваются командами и событиями через Kafka. Шлюз и брокер показаны на [общей схеме](#общая-схема).
+
+```mermaid
+sequenceDiagram
+    actor C as Клиент
+    participant O as Django Core
+    participant R as Ресторан
+    participant P as Payment
+    participant B as Банк
+    participant M as Matching
+    actor D as Курьер
+
+    C->>O: POST /v1/orders
+    O->>O: Сохранить заказ, резерв и команду оплаты
+    alt Резерв подтвердил запись за 250 мс
+        O-->>C: 201 и номер заказа
+    else Подтверждение задержалось
+        O-->>C: 202 и ссылка на проверку
+        C->>O: GET /v1/checkout-attempts/{ref}
+        O-->>C: 200 и тот же номер после подтверждения
+    end
+    O-)P: PaymentStart
+    P->>B: Заблокировать 1 150 ₽
+    B-->>P: Сумма заблокирована
+    P-)O: PaymentAuthorized
+    O->>R: Подтвердите состав
+    R->>O: Заказ принят, указано время готовности
+    O-)P: CaptureRequested
+    P->>B: Списать 1 150 ₽
+
+    alt Банк подтвердил списание, резерв действует
+        B-->>P: Списано
+        P-)O: PaymentCaptured
+        par Кухня
+            O-)R: PrepareAllowed
+            R->>O: Заказ готов
+            O-)M: OrderReady
+        and Назначение
+            O-)M: DispatchRequested
+            M->>D: Предложение
+            D->>M: Принять заказ
+            M-)O: AssignmentAccepted
+        end
+        D->>M: Подтвердить забор с разрешением кухни
+        M-)O: PickupConfirmed
+        D->>O: Подтвердить вручение
+        O-->>C: Заказ доставлен
+        O-)P: OrderDelivered
+    else Ответ задержался, отмена прошла первой
+        C->>O: Отменить заказ
+        O->>O: Освободить резерв
+        O-->>C: Заказ отменён
+        O-)P: CaptureReconciliationRequested
+        B-->>P: Списание подтверждено
+        P-)O: PaymentCaptured
+        O-)P: RefundRequested
+        P->>B: Вернуть деньги по исходному списанию
+        B-->>P: Возврат подтверждён
+        P-)O: RefundSettled
+        O-->>C: Деньги возвращены
+        Note over O,M: Не запускаем готовку и поиск курьера
+    end
+```
+
+[Если банк не ответил](docs/flows/order-saga.md#банк-отклонил-оплату-или-не-ответил) · [Если клиент получил 202 вместо номера](docs/architecture/order-walkthrough.md) · [Проверки отмены и повторов](docs/flows/saga-test.sql)
 
 ## Как растёт платформа
 
