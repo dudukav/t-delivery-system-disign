@@ -69,3 +69,28 @@ if __name__ == '__main__':
     assert race(event, event) == ('t', 'f')
     assert sql(f"SELECT count(*) FROM payment.result_outbox WHERE stream_id='{other}'") == '1'
     print('PASS concurrent webhook and result outbox')
+
+    for winner in ('ACCEPT', 'DECLINE', 'EXPIRE'):
+        key = uuid.uuid4().hex
+        oid = sql(f"SELECT core.checkout('RU','u','{key}','{key}','hash')")
+        sql(f"SELECT core.advance('{oid}',1,'RESTAURANT_PENDING')")
+        delta = '-1 second' if winner == 'EXPIRE' else '2 minutes'
+        sql(f"SELECT core.offer_amendment('{oid}',2,115000,75000,clock_timestamp()+interval '{delta}')")
+        loser = 'DECLINE' if winner == 'ACCEPT' else 'ACCEPT'
+        def resolve(choice):
+            return f"core.resolve_amendment('{oid}',3,'{choice}',75000)"
+        race(resolve(winner), resolve(loser), 'P1003')
+        expected = 'CaptureRequested' if winner == 'ACCEPT' else 'VoidRequested'
+        assert sql(f"SELECT payload->>'type' FROM core.outbox WHERE stream_id='{oid}' AND stream_seq>=4") == expected
+        print('PASS amendment', winner)
+
+    for winner, loser, state in [('CANCEL','START','CANCELED'), ('START','CANCEL','CANCELED'),
+                                 ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED')]:
+        oid = uuid.uuid4()
+        def dispatch(action):
+            return f"matching.decide('{oid}','{action}')"
+        if 'GRANT' in (winner, loser):
+            sql('SELECT ' + dispatch('START'))
+        assert race(dispatch(winner), dispatch(loser))[1] == state
+        assert sql('SELECT ' + dispatch('START')) == state
+        print('PASS dispatch', winner, loser)

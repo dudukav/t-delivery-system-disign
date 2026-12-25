@@ -117,6 +117,35 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(ValueError):
             forecast(True)
 
+    def test_benefits_per_100_orders(self):
+        config = read_scenario(Path(__file__).with_name("benefits.json"))
+        r = forecast(2_160_000, Inputs(**config, repeat=1))
+        self.assertEqual(r["peak"], 100)
+        self.assertEqual(r["loyalty"], 80)
+        self.assertEqual(r["hold_revisions"], 2)
+        self.assertAlmostEqual(r["point_credits"], 74)
+        self.assertEqual(r["point_reversals"], 3)
+        self.assertEqual(r["point_operations"], 159)
+        self.assertEqual(r["campaign_coupon_attempts"], 500)
+        self.assertAlmostEqual(forecast(5_000_000, Inputs(**config))["point_operations"],
+                               368.05555556)
+
+    def test_independent_benefits(self):
+        r = forecast(21_600, Inputs(loyalty=0, revisions=2, referrals=1, reversals=2))
+        self.assertEqual(r["point_operations"], 4)
+        self.assertEqual(r["hold_revisions"], 0)
+        baseline = forecast(21_600)
+        self.assertEqual(baseline["point_operations"], baseline["loyalty"])
+        for key in ("cashback", "referrals", "coupon_share", "cache_hit"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                Inputs(**{key: 1.01})
+
+    def test_cache_does_not_skip_availability(self):
+        for hit in (0, .7, .9, 1):
+            r = forecast(5_000_000, Inputs(cache_hit=hit))
+            self.assertAlmostEqual(r["campaign_mask_checks"], 86_805.55555556)
+            self.assertAlmostEqual(r["campaign_index_queries"], (1 - hit) * r["campaign_search"])
+
     def test_invalid_load(self):
         for args in (dict(peak=0), dict(online=.25), dict(copies=0),
                      dict(loyalty=1.1), dict(repeat=-1), dict(peak=float("nan"))):
