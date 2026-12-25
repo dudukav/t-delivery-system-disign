@@ -190,11 +190,6 @@ DECLARE
     v bigint := core.advance(o,1,'RESTAURANT_PENDING');
     deadline timestamptz := clock_timestamp() + interval '2 minutes';
 BEGIN
-    BEGIN
-        PERFORM core.offer_amendment(o,v,85000,95000,deadline);
-        RAISE EXCEPTION 'Превышена сумма авторизации';
-    EXCEPTION WHEN check_violation THEN NULL;
-    END;
     ASSERT core.offer_amendment(o,v,85000,75000,deadline)=3;
     ASSERT core.resolve_amendment(o,3,'EXPIRE')='AMENDMENT_PENDING';
     BEGIN
@@ -209,7 +204,7 @@ BEGIN
     v := core.advance(o,1,'RESTAURANT_PENDING');
     ASSERT core.offer_amendment(o,v,85000,75000,clock_timestamp())=3;
     ASSERT core.resolve_amendment(o,3,'ACCEPT',75000)='CANCELED';
-    ASSERT (SELECT hold_state='RELEASED' FROM core.amendments WHERE order_id=o);
+    ASSERT (SELECT hold_state='RELEASED' FROM core.orders WHERE order_id=o);
     ASSERT (SELECT payload->>'type'='VoidRequested' FROM core.outbox WHERE stream_id=o AND stream_seq=4);
     ASSERT NOT EXISTS(SELECT FROM core.outbox WHERE stream_id=o AND payload->>'type'='CaptureRequested');
 END $$;
@@ -335,5 +330,123 @@ BEGIN
             WHERE o.customer_id=buyer GROUP BY o.order_id HAVING count(b.event_id) <> 1
         );
     END LOOP;
+END $$;
+ROLLBACK;
+
+-- С карты нельзя брать доплату даже при наличии запаса авторизации.
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE
+    oid uuid;
+    auth bigint;
+BEGIN
+    FOREACH auth IN ARRAY ARRAY[85000,100000] LOOP
+        oid := core.checkout('RU','reprice','k'||auth,'q'||auth,'hash');
+        PERFORM core.advance(oid,1,'RESTAURANT_PENDING');
+        ASSERT core.offer_amendment(oid,2,auth,95000,clock_timestamp()+interval '2 minutes',85000)=3;
+        ASSERT (SELECT status='CANCELED' AND hold_state='RELEASED' FROM core.orders WHERE order_id=oid);
+        ASSERT NOT EXISTS (SELECT FROM core.amendments WHERE order_id=oid);
+        ASSERT (SELECT count(*) FROM core.outbox WHERE stream_id=oid AND payload->>'type'='VoidRequested')=1;
+        ASSERT NOT EXISTS (SELECT FROM core.outbox WHERE stream_id=oid
+                           AND payload->>'type' IN ('CaptureRequested','PrepareAllowed','DispatchRequested'));
+        BEGIN
+            PERFORM core.offer_amendment(oid,2,auth,95000,clock_timestamp(),85000);
+            RAISE EXCEPTION 'Пересчёт после отмены';
+        EXCEPTION WHEN SQLSTATE 'P1003' THEN NULL;
+        END;
+    END LOOP;
+END $$;
+ROLLBACK;
+
+-- Таймер может опоздать. Для каждого платежа важен момент обработки под блокировкой.
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE
+    oid uuid;
+    op text;
+    scenario text;
+    deadline timestamptz := clock_timestamp()+interval '2 minutes';
+BEGIN
+    FOREACH scenario IN ARRAY ARRAY['timer_first','bank_first','valid','declined'] LOOP
+        oid := core.checkout('RU','expiry',scenario,scenario,'hash');
+        PERFORM core.advance(oid,1,'RESTAURANT_PENDING');
+        PERFORM core.offer_amendment(oid,2,85000,75000,deadline,85000,deadline+interval '5 minutes');
+        ASSERT core.resolve_amendment(oid,3,'ACCEPT',75000)='ACCEPTED_AWAITING_CAPTURE';
+        SELECT operation_id INTO STRICT op FROM core.capture_waits WHERE order_id=oid;
+        ASSERT (SELECT hold_until=deadline+interval '5 minutes' FROM core.capture_waits WHERE order_id=oid);
+        ASSERT core.finish_capture(oid,op,'EXPIRE')='ACCEPTED_AWAITING_CAPTURE';
+        BEGIN
+            PERFORM core.finish_capture(oid,op,'CAPTURED',79000);
+            RAISE EXCEPTION 'Чужая сумма списания';
+        EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+        END;
+        BEGIN
+            PERFORM core.finish_capture(oid,'other','CAPTURED',75000);
+            RAISE EXCEPTION 'Чужая операция списания';
+        EXCEPTION WHEN SQLSTATE 'P1004' THEN NULL;
+        END;
+        IF scenario='valid' THEN
+            ASSERT core.finish_capture(oid,op,'CAPTURED',75000)='PREPARING';
+            ASSERT core.finish_capture(oid,op,'EXPIRE')='PREPARING';
+            ASSERT core.finish_capture(oid,op,'CAPTURED',75000)='PREPARING';
+            ASSERT (SELECT hold_state='USED' FROM core.orders WHERE order_id=oid);
+            ASSERT (SELECT array_agg(payload->>'type' ORDER BY stream_seq)
+                    FROM core.outbox WHERE stream_id=oid AND stream_seq>4)
+                   =ARRAY['PrepareAllowed','DispatchRequested'];
+            CONTINUE;
+        ELSIF scenario='declined' THEN
+            ASSERT core.finish_capture(oid,op,'DECLINED',75000)='CANCELED';
+            ASSERT (SELECT hold_state='RELEASED' FROM core.orders WHERE order_id=oid);
+            ASSERT (SELECT payload->>'type' FROM core.outbox WHERE stream_id=oid AND stream_seq=5)='VoidRequested';
+            CONTINUE;
+        END IF;
+        UPDATE core.capture_waits SET hold_until=clock_timestamp() WHERE order_id=oid;
+        IF scenario='timer_first' THEN
+            ASSERT core.finish_capture(oid,op,'EXPIRE')='CANCELED';
+            ASSERT core.finish_capture(oid,op,'EXPIRE')='CANCELED';
+            ASSERT (SELECT count(*) FROM core.outbox WHERE stream_id=oid
+                    AND payload->>'type'='CaptureReconciliationRequested')=1;
+        END IF;
+        ASSERT core.finish_capture(oid,op,'CAPTURED',75000)='CANCELED';
+        ASSERT core.finish_capture(oid,op,'EXPIRE')='CANCELED';
+        ASSERT core.finish_capture(oid,op,'CAPTURED',75000)='CANCELED';
+        ASSERT (SELECT hold_state='RELEASED' FROM core.orders WHERE order_id=oid);
+        ASSERT (SELECT count(*) FROM core.outbox WHERE stream_id=oid AND payload->>'type'='RefundRequested'
+                AND payload->>'refundId'='expired:'||op AND payload->>'amountMinor'='75000')=1;
+        ASSERT NOT EXISTS (SELECT FROM core.outbox WHERE stream_id=oid
+                           AND payload->>'type' IN ('PrepareAllowed','DispatchRequested'));
+    END LOOP;
+END $$;
+ROLLBACK;
+
+-- Подписанный результат не совпал с реквизитами ожидаемой операции.
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+DO $$
+DECLARE oid uuid := gen_random_uuid();
+BEGIN
+    INSERT INTO payment.balances(order_id,currency,due_minor) VALUES(oid,'RUB',75000);
+    ASSERT payment.reserve('RU','A','charge',oid,'capture',75000,'RUB');
+    ASSERT NOT payment.receive_result('RU','A','a','charge',oid,'capture',74000,'RUB',true);
+    ASSERT NOT payment.receive_result('RU','A','a','charge',oid,'capture',74000,'RUB',true);
+    ASSERT NOT payment.receive_result('RU','A','b','charge',oid,'capture',75000,'KZT',true);
+    ASSERT NOT payment.receive_result('RU','A','c','charge',gen_random_uuid(),'capture',75000,'RUB',true);
+    ASSERT NOT payment.receive_result('RU','A','d','charge',oid,'refund',75000,'RUB',true);
+    ASSERT NOT payment.receive_result('RU','A','e','charge',oid,'capture',75000,'RUB',NULL);
+    ASSERT (SELECT array_agg(review_reason ORDER BY provider_event_id) FROM payment.webhooks)
+        =ARRAY['AMOUNT_MISMATCH','CURRENCY_MISMATCH','ORDER_MISMATCH','KIND_MISMATCH','UNKNOWN_RESULT'];
+    ASSERT (SELECT captured_minor=0 AND capture_pending AND result_seq=0 FROM payment.balances WHERE order_id=oid);
+    ASSERT (SELECT state='PENDING' FROM payment.operations WHERE operation_id='charge');
+    ASSERT NOT EXISTS(SELECT FROM payment.result_outbox);
+    ASSERT payment.receive_result('RU','A','f','charge',oid,'capture',75000,'RUB',true);
+    ASSERT NOT payment.receive_result('RU','A','g','charge',oid,'capture',75000,'RUB',false);
+    ASSERT (SELECT review_reason='CONTRADICTORY_RESULT' FROM payment.webhooks WHERE provider_event_id='g');
+    ASSERT payment.reserve('RU','A','r',oid,'refund',500,'RUB');
+    ASSERT NOT payment.receive_result('RU','A','h','r',oid,'refund',501,'RUB',true);
+    ASSERT (SELECT review_reason='AMOUNT_MISMATCH' FROM payment.webhooks WHERE provider_event_id='h');
+    ASSERT (SELECT refund_pending=500 AND refunded_minor=0 FROM payment.balances WHERE order_id=oid);
+    ASSERT (SELECT count(*) FROM payment.result_outbox)=1;
 END $$;
 ROLLBACK;
