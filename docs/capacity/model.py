@@ -16,6 +16,13 @@ class Inputs:
     captures: float = 0.6
     refunds: float = 0.04
     loyalty: float = 0.4
+    # Доли от заказов, кроме revisions (на резерв) и reversals (проводок на заказ).
+    revisions: float = 0.0
+    cashback: float = 0.0
+    referrals: float = 0.0
+    reversals: float = 0.0
+    coupon_share: float = 0.0
+    cache_hit: float = 0.9
     hot_days: int = 30
     hot_market: float = 0.6
     peak: float = 4.0
@@ -52,7 +59,9 @@ class Inputs:
             if val < 0 or val > 10**15 or not isfinite(val):
                 raise ValueError("Параметры должны быть конечными числами в диапазоне 0–10¹⁵")
         if not (self.refunds <= self.online <= 1 and self.captures <= self.online
-                and self.loyalty <= 1 and 0 < self.hot_market <= 1):
+                and max(self.loyalty, self.cashback, self.referrals,
+                        self.coupon_share, self.cache_hit) <= 1
+                and 0 < self.hot_market <= 1):
             raise ValueError("Проверьте доли клиентов и операций")
         if min(self.messages, self.message_bytes, self.peak, self.broker_days,
                self.inbox_days, self.hot_days, self.copies, self.fanout,
@@ -122,9 +131,19 @@ def forecast(daily, x=Inputs()):
     campaign_orders = campaign * 900
     stress_unique = ceil(peak * 1.3)
     stress_attempts = stress_unique + 149
+    # Повторы не создают новых проводок. Пересчёт заменяет резерв целиком.
+    holds = peak * x.loyalty
+    adjustments = holds * x.revisions
+    credits = peak * (x.cashback + 2 * x.referrals)
+    corrections = peak * x.reversals
+    searches = campaign * x.search_ratio
     return dict(
         orders_day=daily, mean=avg, peak=peak, attempts=attempts,
-        reads=peak * x.reads, psp=psp, loyalty=peak * 2 * x.loyalty,
+        reads=peak * x.reads, psp=psp, loyalty=2 * holds,
+        hold_revisions=adjustments, point_credits=credits, point_reversals=corrections,
+        point_operations=2 * holds + adjustments + credits + corrections,
+        campaign_coupon_attempts=campaign * x.coupon_share,
+        campaign_mask_checks=searches, campaign_index_queries=searches * (1 - x.cache_hit),
         events_day=daily * x.messages, events_mean=avg * x.messages,
         events=events, deliveries=events * x.fanout,
         backlog_60s=events * 60, recovery_per_s=events * 1.5,
@@ -141,8 +160,8 @@ def forecast(daily, x=Inputs()):
         campaign_couriers=ceil(campaign * min(x.slot_minutes * 60, 900) / x.batch),
         campaign_wal_mbit_s=wal * 1000 * 8 * 100 / 86400,
         campaign_psp=campaign * (x.online + x.captures + x.refunds + x.psp_checks),
-        campaign_search=campaign * x.search_ratio,
-        campaign_search_min_hit=max(0, 1 - x.search_limit / (campaign * x.search_ratio)),
+        campaign_search=searches,
+        campaign_search_min_hit=max(0, 1 - x.search_limit / searches),
         search_model=peak * x.search_ratio, business_gb_day=business, outbox_gb_day=payload,
         inbox_gb_day=inbox, primary_gb=primary, provisioned_gb=primary * x.copies / 0.75,
         wal_gb_day=wal, archive_wal_gb=wal * 7,
