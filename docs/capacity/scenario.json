@@ -1,0 +1,14 @@
+{
+  "messages": 18,
+  "message_bytes": 1000,
+  "fanout": 2.5,
+  "checkout_bytes": 5000,
+  "status_bytes": 1500,
+  "reads": 4,
+  "online": 0.75,
+  "captures": 0.05,
+  "refunds": 0.04,
+  "psp_checks": 0.02,
+  "slot_minutes": 12,
+  "gps_seconds": 5
+}
