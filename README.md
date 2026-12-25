@@ -2,7 +2,7 @@
 
 ## Общая схема
 
-[![Схема T-Delivery в Unidraw от поиска блюда до выдачи заказа и отслеживания курьера](docs/architecture/unidraw-overview.jpg)](docs/architecture/unidraw-overview.jpg)
+[![T-Delivery в Unidraw. API Gateway передаёт отклик курьера и запросы на выдачу в Matching](docs/architecture/unidraw-overview.jpg)](docs/architecture/unidraw-overview.jpg)
 
 [Открыть скриншот Unidraw в полном размере](docs/architecture/unidraw-overview.jpg) · [UML-диаграмма заказа](#заказ-с-оплатой-картой) · [Проследить один заказ](docs/architecture/order-walkthrough.md)
 
@@ -16,7 +16,7 @@ flowchart TB
     Courier([Курьер]) <-->|Доставка и GPS| GW
 
     GW -->|Поиск| Search["Catalog Search<br/>FastAPI"]
-    GW -->|Заказ и меню| Core["Django Core<br/>Цена, заказ и баллы"]
+    GW <-->|Заказ и меню| Core["Django Core<br/>Цена, заказ и баллы"]
     GW -->|Координаты| Track["Tracking<br/>FastAPI"]
     GW -->|Отклик, разрешение и забор| Match["Matching<br/>Назначение и выдача"]
 
@@ -100,7 +100,7 @@ sequenceDiagram
         and Назначение
             O-)M: DispatchRequested
             M->>D: Предложение
-            D->>M: Принять заказ
+            D->>M: POST /v1/offers/{id}/decision · принять заказ
             M-)O: AssignmentAccepted
         end
         O-->>R: Номер назначения и поколение

@@ -525,29 +525,53 @@ END $$;
 CREATE SCHEMA matching;
 CREATE TABLE matching.dispatches (
     order_id uuid PRIMARY KEY,
-    state text NOT NULL CHECK (state IN ('SEARCHING','CANCELED','GRANTED','PICKED_UP'))
+    state text NOT NULL CHECK (state IN ('SEARCHING','ASSIGNED','CANCELED','GRANTED','PICKED_UP')),
+    active_ref uuid,
+    cancel_pending boolean NOT NULL DEFAULT false,
+    CHECK ((state='GRANTED') = (active_ref IS NOT NULL)),
+    CHECK (NOT cancel_pending OR state='GRANTED')
 );
-CREATE FUNCTION matching.decide(id uuid, action text) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE current_state text; result text;
+-- Идентификатор неизменно связан с одним назначением и поколением в этом рынке.
+-- Закрытые разрешения сохраняем, чтобы повтор GRANT не открыл их снова.
+CREATE TABLE matching.permits (
+    ref uuid PRIMARY KEY,
+    order_id uuid NOT NULL REFERENCES matching.dispatches
+);
+CREATE FUNCTION matching.decide(id uuid, action text, permit_ref uuid DEFAULT NULL)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE job matching.dispatches%ROWTYPE;
 BEGIN
-    IF action IS NULL OR action NOT IN ('START','CANCEL','GRANT','CONFIRM','REVOKE') THEN
+    IF action IS NULL OR action NOT IN ('START','CANCEL','GRANT','CONFIRM','REVOKE')
+       OR (action IN ('GRANT','CONFIRM','REVOKE')) <> (permit_ref IS NOT NULL) THEN
         RAISE EXCEPTION 'INVALID_ACTION' USING ERRCODE='P1006';
     END IF;
     IF action IN ('START','CANCEL') THEN
-        INSERT INTO matching.dispatches VALUES(id, CASE action WHEN 'CANCEL' THEN 'CANCELED'
-                                                               ELSE 'SEARCHING' END)
+        INSERT INTO matching.dispatches(order_id, state)
+            VALUES(id, CASE action WHEN 'CANCEL' THEN 'CANCELED' ELSE 'SEARCHING' END)
             ON CONFLICT DO NOTHING;
     END IF;
-    SELECT state INTO STRICT current_state FROM matching.dispatches WHERE order_id=id FOR UPDATE;
-    -- GRANT уже прошёл проверки готовности и поколения. REVOKE требует сверки с кухней.
-    result := CASE
-        WHEN current_state='SEARCHING' AND action='CANCEL' THEN 'CANCELED'
-        WHEN current_state='SEARCHING' AND action='GRANT' THEN 'GRANTED'
-        WHEN current_state='GRANTED' AND action='CONFIRM' THEN 'PICKED_UP'
-        WHEN current_state='GRANTED' AND action='REVOKE' THEN 'CANCELED'
-        ELSE current_state END;
-    IF result <> current_state THEN
-        UPDATE matching.dispatches SET state=result WHERE order_id=id;
+    SELECT * INTO STRICT job FROM matching.dispatches WHERE order_id=id FOR UPDATE;
+    -- Входы модели уже прошли проверку прав, готовности и поколения.
+    -- REVOKE означает два совпавших ответа кухни и курьера по одному разрешению.
+    IF action='CANCEL' AND job.state IN ('SEARCHING','ASSIGNED') THEN
+        job.state := 'CANCELED';
+    ELSIF action='CANCEL' AND job.state='GRANTED' THEN
+        job.cancel_pending := true;
+    ELSIF action='GRANT' AND job.state IN ('SEARCHING','ASSIGNED') THEN
+        INSERT INTO matching.permits(ref, order_id) VALUES(permit_ref, id)
+            ON CONFLICT DO NOTHING;
+        IF NOT FOUND THEN RETURN job.state; END IF;
+        job.state := 'GRANTED';
+        job.active_ref := permit_ref;
+    ELSIF action IN ('CONFIRM','REVOKE') AND job.active_ref=permit_ref THEN
+        job.state := CASE WHEN action='CONFIRM' THEN 'PICKED_UP'
+                          WHEN job.cancel_pending THEN 'CANCELED' ELSE 'ASSIGNED' END;
+        job.active_ref := NULL;
+        job.cancel_pending := false;
+    ELSE
+        RETURN job.state;
     END IF;
-    RETURN result;
+    UPDATE matching.dispatches SET state=job.state, active_ref=job.active_ref,
+        cancel_pending=job.cancel_pending WHERE order_id=id;
+    RETURN job.state;
 END $$;

@@ -1,9 +1,18 @@
 """Модель выдачи одного заказа. Гонки под блокировкой БД проверяет saga-races.py."""
 import unittest
+from typing import NamedTuple
+
+
+class Permit(NamedTuple):
+    market: str
+    assignment: str
+    generation: int
+    ref: str
 
 
 class Handoff:
-    def __init__(self):
+    def __init__(self, market="RU"):
+        self.market = market
         self.ready = False
         self.assignment = None
         self.permit = None
@@ -25,13 +34,14 @@ class Handoff:
             return 404
         if not self.assignment or (assignment, generation) != self.assignment[:2]:
             return 409
-        if (assignment, key) in self.issued:
-            return self.issued[assignment, key]
+        request = self.market, assignment, generation, restaurant, key
+        if request in self.issued:
+            return self.issued[request]
         if not self.ready or self.permit or self.receipt or self.cancel_requested:
             return 409
         # Условные идентификаторы для воспроизводимого примера.
         self.permit = f"ref-{len(self.issued) + 1}", now + 60
-        self.issued[assignment, key] = self.permit
+        self.issued[request] = self.permit
         return self.permit
 
     def pickup(self, assignment, generation, ref, key, now, courier="rider"):
@@ -49,7 +59,11 @@ class Handoff:
         return self.receipt[1]
 
     def confirm_no_transfer(self, *, kitchen, courier):
-        if not self.permit or not (kitchen and courier):
+        """Оба участника уже прошли проверку прав. Сверяем их ответы под блокировкой."""
+        if not self.permit:
+            return 409
+        current = Permit(self.market, *self.assignment[:2], self.permit[0])
+        if kitchen != current or courier != current:
             return 409
         self.permit = None
         return 200
@@ -99,9 +113,10 @@ class HandoffTests(unittest.TestCase):
         o = self.order
         ref, end = o.issue("a", 1, "k", 0)
         self.assertEqual(o.pickup("a", 1, ref, "p", end), 409)
-        self.assertEqual(o.confirm_no_transfer(kitchen=True, courier=False), 409)
+        permit = Permit("RU", "a", 1, ref)
+        self.assertEqual(o.confirm_no_transfer(kitchen=permit, courier=None), 409)
         self.assertEqual(o.issue("a", 1, "new", end), 409)
-        self.assertEqual(o.confirm_no_transfer(kitchen=True, courier=True), 200)
+        self.assertEqual(o.confirm_no_transfer(kitchen=permit, courier=permit), 200)
         new, _ = o.issue("a", 1, "new", end)
         self.assertNotEqual(ref, new)
         self.assertEqual(o.pickup("a", 1, ref, "p", end + 1), 409)
@@ -111,9 +126,11 @@ class HandoffTests(unittest.TestCase):
         o = self.order
         old, _ = o.issue("a", 1, "k", 0)
         self.assertEqual(o.assign("b", 2, "second"), 409)
-        o.confirm_no_transfer(kitchen=True, courier=True)
+        permit = Permit("RU", "a", 1, old)
+        self.assertEqual(o.confirm_no_transfer(kitchen=permit, courier=permit), 200)
         self.assertEqual(o.assign("b", 2, "second"), 200)
         ref, _ = o.issue("b", 2, "k", 10)
+        self.assertEqual(o.confirm_no_transfer(kitchen=permit, courier=permit), 409)
         self.assertEqual(o.pickup("a", 1, old, "p", 11), 404)
         self.assertEqual(o.pickup("b", 2, old, "p", 11, "second"), 409)
         self.assertEqual(o.pickup("b", 2, ref, "p", 12, "second"), ("pickup-1", "b", 2))
@@ -124,12 +141,54 @@ class HandoffTests(unittest.TestCase):
             o.ready = True
             o.assign("a", 1, "rider")
             if granted:
-                o.issue("a", 1, "k", 0)
+                ref, _ = o.issue("a", 1, "k", 0)
+                permit = Permit("RU", "a", 1, ref)
             o.cancel_requested = True
             if granted:
-                self.assertEqual(o.confirm_no_transfer(kitchen=True, courier=True), 200)
+                self.assertEqual(o.confirm_no_transfer(kitchen=permit, courier=permit), 200)
             self.assertEqual(o.issue("a", 1, "new", 10), 409)
             self.assertFalse(o.outbox)
+
+    def test_delayed_reconciliation_cannot_revoke_replacement(self):
+        for when in (10, 61):
+            with self.subTest(reissued_at=when):
+                o = Handoff()
+                o.ready = True
+                o.assign("a", 1, "rider")
+                old, end = o.issue("a", 1, "k1", 0)
+                first = Permit("RU", "a", 1, old)
+                self.assertEqual(o.confirm_no_transfer(kitchen=first, courier=first), 200)
+                self.assertEqual(o.confirm_no_transfer(kitchen=first, courier=first), 409)
+                new, _ = o.issue("a", 1, "k2", when)
+                second = Permit("RU", "a", 1, new)
+                self.assertNotEqual(first, second)
+                self.assertEqual(o.issue("a", 1, "k1", when), (old, end))
+                for a, b in ((first, first), (first, second), (second, first)):
+                    self.assertEqual(o.confirm_no_transfer(kitchen=a, courier=b), 409)
+                self.assertEqual(o.pickup("a", 1, old, "p1", when), 409)
+                receipt = o.pickup("a", 1, new, "p2", when + 1)
+                self.assertEqual(receipt, ("pickup-1", "a", 1))
+                self.assertEqual(o.confirm_no_transfer(kitchen=second, courier=second), 409)
+                self.assertEqual(o.outbox, [("PickupConfirmed", receipt)])
+
+    def test_each_participant_must_confirm_the_current_permit(self):
+        o = self.order
+        ref, _ = o.issue("a", 1, "k", 0)
+        current = Permit("RU", "a", 1, ref)
+        for bad in (None, current._replace(market="KZ"), current._replace(assignment="b"),
+                    current._replace(generation=2), current._replace(ref="unknown")):
+            for a, b in ((bad, bad), (bad, current), (current, bad)):
+                self.assertEqual(o.confirm_no_transfer(kitchen=a, courier=b), 409)
+        self.assertEqual(o.confirm_no_transfer(kitchen=current, courier=current), 200)
+
+    def test_cancel_pending_does_not_erase_a_valid_pickup(self):
+        o = self.order
+        ref, _ = o.issue("a", 1, "k", 0)
+        o.cancel_requested = True
+        receipt = o.pickup("a", 1, ref, "p", 59)
+        self.assertEqual(receipt, ("pickup-1", "a", 1))
+        self.assertEqual(o.pickup("a", 1, ref, "p", 61), receipt)
+        self.assertEqual(o.outbox, [("PickupConfirmed", receipt)])
 
 
 if __name__ == "__main__":
