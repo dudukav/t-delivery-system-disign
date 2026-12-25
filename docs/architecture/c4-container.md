@@ -23,10 +23,13 @@ flowchart LR
         Search -->|"RESP · кэш и стоп-лист"| Mask[("Redis · каталог")]
         GW -->|"HTTPS · назначение"| Match["Matching<br/>FastAPI"]
         Match -->|"SQL · слоты"| MatchDB[("PostgreSQL Matching")]
-        GW -->|"HTTPS / WSS · GPS"| Track["Tracking<br/>FastAPI"]
-        Track -->|"RESP · позиция"| Cache[("Redis · геоданные")]
+        GW -->|"HTTPS · координаты"| Track["Tracking · приём GPS<br/>FastAPI"]
+        GW -->|"WSS · подписка"| Fan["Tracking · подписки"]
+        Fan -->|"RESP · позиция и ETA"| Cache[("Redis · геоданные")]
+        Match -->|"RESP · кандидаты рядом"| Cache
+        GW -->|"HTTPS · возвраты и сверка"| Pay
     end
-    Track -->|"HTTPS · маршрут"| Map["Карты"]
+    Match -->|"HTTPS · время в пути"| Map["Маршрутизатор рынка"]
 ```
 
 Фотографии загружает CDN из объектного хранилища. У поиска свой пул Redis для выдачи и стоп-листов. При устаревании индекса Core всё равно проверяет доступность блюд и цену в момент оформления. Контур координат масштабируется отдельно от пула соединений PostgreSQL.
@@ -40,18 +43,24 @@ flowchart LR
         Bus -.->|"Итоги операций"| Core
         Bus -.->|"PaymentStart"| Pay["Payment"]
         Pay -.->|"PaymentCaptured"| Bus
-        Bus -.->|"DispatchRequested, CancelDispatch"| Match["Matching"]
-        Match -.->|"PickupConfirmed, DispatchCanceled"| Bus
+        Bus -.->|"DispatchRequested, OrderReady, CancelDispatch"| Match["Matching"]
+        Match -.->|"AssignmentAccepted, PickupConfirmed, DispatchCanceled"| Bus
         Bus -.->|"MenuChanged"| Worker["Обработчик каталога"]
         Worker -->|"Сначала исключить позиции"| Mask[("Redis · каталог")]
         Worker -->|"Обновить индекс"| Index[("OpenSearch")]
         Bus -.->|"Статусы"| Notify["Обработчик уведомлений"]
-        Bus -.->|"Назначения"| Track["Tracking"]
-        Track -.->|"LocationSampled"| GPS[("Kafka · телеметрия")]
+        Bus -.->|"Доступ к карте и его отзыв"| Fan["Tracking · подписки"]
+        Track["Tracking · приём GPS"] -.->|"LocationSampled"| GPS[("Kafka · GPS")]
+        GPS -.->|"По рынку и курьеру"| Geo["Tracking · обработчик точек"]
+        Geo -->|"Позиция, геосетка, ETA"| Cache[("Redis · геоданные")]
+        Geo -->|"Время в пути"| Routing["Маршрутизатор рынка"]
+        Fan -->|"Последняя точка"| Cache
     end
     Pay -->|"HTTPS · платёж и сверка"| PSP["Платёжный провайдер"]
     Notify -->|"HTTPS · доставка статуса"| Msg["Push / SMS"]
 ```
+
+Курьер получает `202`, когда Kafka GPS приняла точку. Обработчик проверяет смену и порядковый номер, обновляет позицию в Redis и пересчитывает ETA. Подписка клиента привязана к назначению и его поколению. При смене курьера старый поток закрывается. [Порядок обработки точек](../domains/logistics.md#позиция-и-прогноз).
 
 Ресторан меняет меню в Django Core. Обработчик каталога применяет версии по порядку. При пропуске запрашивает полный снимок у Core. Возвращаем позицию в выдачу только после обновления цены и индекса. Поиск проверяет наличие даже для кэшированных страниц. При неизвестной доступности скрывает затронутый раздел. [Контроль свежести](../operations/monitoring/README.md) ведём отдельно от возраста outbox.
 

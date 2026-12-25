@@ -1,18 +1,30 @@
-# T-Delivery — System Design
+# T-Delivery · архитектура доставки еды
 
-[Как собрать первый заказ](docs/README.md) · [Каталог и цена](docs/domains/catalog.md) · [Заказы](docs/domains/orders.md) · [Оплата и возвраты](docs/domains/payments.md) · [Доставка и ошибки](docs/flows/order-saga.md)
+[![Путь заказа от поиска блюда до вручения. Под схемой есть разбор каждого шага.](docs/architecture/overview.svg)](docs/architecture/overview.svg)
 
-## Навигация
+[Увеличить схему](docs/architecture/overview.svg) · [Проследить один заказ](docs/architecture/order-walkthrough.md) · [Открыть последовательность вызовов](docs/flows/diagrams/order-delivery.png) · [Запустить пример в PostgreSQL](docs/domains/orders.md#проверка-на-своём-компьютере)
 
-| Раздел | Содержание |
-| --- | --- |
-| [Условие задания](docs/requirements.md) | Бизнес-контекст, требования, формат решения, критерии оценки |
-| [Architecture](docs/architecture/) | Общая архитектура и диаграммы компонентов |
-| [Domains](docs/domains/) | Описание подсистем, модели данных и API |
-| [Capacity](docs/capacity/) | Расчёты нагрузки и ресурсов |
-| [Flows](docs/flows/) | Data Flow, happy path и error paths |
-| [Problems](docs/problems/) | Разбор проблем и их решений |
-| [ADR](docs/adr/) | Архитектурные решения |
-| [Operations](docs/operations/) | Надёжность, безопасность, наблюдаемость, развёртывание и миграция |
+## Что происходит с заказом
 
-[Задачи проекта (Issues)](https://github.com/dudukav/t-delivery-system-disign/issues)
+Клиент в Казани выбрал пиццу за 700 ₽ и суп за 500 ₽. Доставка стоит 100 ₽. Промокод даёт скидку 100 ₽, ещё 50 ₽ клиент оплачивает баллами. На карте нужно заблокировать **1 150 ₽**.
+
+1. **Поиск.** OpenSearch находит блюда, Redis отсеивает недоступные позиции. При оформлении Django Core ещё раз проверяет меню и цену. Если суп уже закончился, клиент видит, что изменилось. Банк пока не получил запроса.
+2. **Оплата.** Core записывает заказ, резерв баллов и команду оплаты в одной транзакции. Банк блокирует деньги. Ресторан подтверждает состав, затем Payment запрашивает списание. Только после подтверждения списания и проверки срока резерва Core разрешает готовить и запускает поиск курьера.
+3. **Доставка.** Matching закрепляет место в рейсе. Курьер забирает готовый заказ по одноразовому разрешению. Tracking передаёт позицию и прогноз на карту. После вручения Core фиксирует доставку, а Payment рассчитывает выплаты ресторану и курьеру.
+
+Если кухня убрала суп до готовки, скидка пропадает. С согласия клиента с карты спишут 750 ₽, а оставшиеся 400 ₽ разблокируют. Если суп пропал из уже оплаченной доставки, клиенту вернут **437,33 ₽ и 21 балл**. [Почему суммы разные](docs/architecture/order-walkthrough.md#почему-суммы-за-суп-разные).
+
+## Как растёт платформа
+
+Начинаем с Django и PostgreSQL в Москве. Заказы, цены и баллы остаются в одной транзакции. Поиск и трекинг выносим в сервисы на FastAPI. Затем каждый рынок получает свою площадку и резерв. Города одной страны используют общую инфраструктуру. [Этапы переезда и отката](docs/operations/reliability.md) · [Выбор стека](docs/adr/004-http-services.md).
+
+При 5 млн заказов в сутки в обед ожидаем 231 заказ/с. Если один заказ занимает место в сумке 15 минут, 50 000 курьеров с тремя местами смогут доставлять в среднем до 167 заказов/с. Поэтому до оплаты проверяем доступность кухни и курьеров по району. [Расчёт и границы модели](docs/capacity/platform.md).
+
+## Где найти детали
+
+- [Задание](docs/requirements.md), [требования и допущения](docs/design-assumptions.md), [участники и границы системы](docs/architecture/c4-context.md).
+- [Сервисы и хранилища](docs/architecture/c4-container.md), [компоненты](docs/architecture/c4-component.md), [API и связи между таблицами](docs/domains/order-api.md).
+- [Поиск и цены](docs/domains/catalog.md), [заказы](docs/domains/orders.md), [баллы](docs/domains/promo-loyalty.md), [платежи](docs/domains/payments.md), [доставка](docs/domains/logistics.md).
+- [Сценарии отказов](docs/problems/platform.md), [отмена и возврат после сбоя связи](docs/flows/diagrams/payment-cancellation.png), [безопасность и различия рынков](docs/domains/platform.md#изоляция-данных-и-доступ).
+- [Модель нагрузки](docs/capacity/orders.md), [SLO](docs/operations/slo.md), [правила Prometheus и панель города](docs/operations/monitoring/README.md), [архитектурные решения](docs/adr/).
+- [Все разделы проекта](docs/README.md) · [Задачи команды](https://github.com/dudukav/t-delivery-system-disign/issues).

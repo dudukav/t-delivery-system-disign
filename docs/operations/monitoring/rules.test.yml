@@ -337,3 +337,46 @@ tests:
             exp_annotations: {summary: 'Есть просроченные резервы баллов в RU / kzn'}
       - {eval_time: 3m, alertname: TDDispatchCancelPending, exp_alerts: []}
       - {eval_time: 3m, alertname: TDExpiredBenefitHold, exp_alerts: []}
+
+  # Резерв объявлен отключённым. Лаг прежней площадки остался в Prometheus.
+  # После включения позиция с временем из будущего не подтверждает готовность.
+  - interval: 1m
+    input_series:
+      - series: 'td_dr_expected{market="RU",shard="s",database="core"}'
+        values: '0 1 1 1'
+      - series: 'td_dr_lag_seconds{market="RU",shard="s",database="core"}'
+        values: '280 0 0 0'
+      - series: 'td_dr_observed_timestamp_seconds{market="RU",shard="s",database="core"}'
+        values: '0 300 60 180'
+    alert_rule_test:
+      - {eval_time: 0m, alertname: TDReplicaDelay, exp_alerts: []}
+      - {eval_time: 0m, alertname: TDWriteGuard, exp_alerts: []}
+      - {eval_time: 0m, alertname: TDReplicaUnknown, exp_alerts: []}
+      - eval_time: 1m
+        alertname: TDReplicaUnknown
+        exp_alerts: &core_unknown
+          - exp_labels: {market: RU, shard: s, database: core, severity: critical, team: sre}
+            exp_annotations: {summary: 'Нет свежей позиции резерва core на шарде s'}
+      - {eval_time: 2m, alertname: TDReplicaUnknown, exp_alerts: *core_unknown}
+      - {eval_time: 3m, alertname: TDReplicaUnknown, exp_alerts: []}
+
+  # Второй наблюдатель сообщил об успехе, но на его часах уже следующий час.
+  - interval: 1m
+    input_series:
+      - series: 'td_probe_expected{market="RU",slo="platform",journey="checkout"}'
+        values: '1+0x2'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="checkout",observer="a"}'
+        values: '1+0x2'
+      - series: 'td_probe_ok{market="RU",slo="platform",journey="checkout",observer="b"}'
+        values: '1+0x2'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="checkout",observer="a"}'
+        values: '0 60 120'
+      - series: 'td_probe_result_timestamp_seconds{market="RU",slo="platform",journey="checkout",observer="b"}'
+        values: '3600 3660 120'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: TDProbeFailed
+        exp_alerts:
+          - exp_labels: {market: RU, slo: platform, journey: checkout, severity: critical, team: sre}
+            exp_annotations: {summary: 'Нет двух успешных проверок для RU / checkout'}
+      - {eval_time: 2m, alertname: TDProbeFailed, exp_alerts: []}

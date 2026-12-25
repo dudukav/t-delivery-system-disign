@@ -1,0 +1,267 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3480" height="2240" viewBox="0 0 1740 1120" role="img" aria-labelledby="title desc">
+<title id="title">T-Delivery. От поиска до вручения заказа</title>
+<desc id="desc">Приложения подключаются к шлюзу рынка ресторана. Поиск сверяет выдачу со стоп-листом. Django Core сохраняет заказ, баллы и команду оплаты. Через Kafka он получает подтверждение от Payment и запускает Matching. Tracking принимает координаты через отдельный поток Kafka GPS и обновляет карту.</desc>
+<defs>
+  <marker id="end" markerWidth="10" markerHeight="10" viewBox="0 0 10 10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#35434b"/></marker>
+  <marker id="start" markerWidth="10" markerHeight="10" viewBox="0 0 10 10" refX="1" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M10 0 L0 5 L10 10 Z" fill="#35434b"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<g font-family="Liberation Sans,Arial,sans-serif" fill="#202d36" text-anchor="middle">
+<text x="36" y="72.9" font-size="38" fill="#202d36" font-weight="bold" text-anchor="start">T-Delivery</text>
+<text x="36" y="119.5" font-size="25" fill="#202d36" text-anchor="start">Каждый заказ остаётся</text>
+<text x="36" y="151.5" font-size="25" fill="#202d36" text-anchor="start">в стране ресторана.</text>
+<g id="customer-to-gateway">
+<path d="M222 260 H317 Q335 260 335 278 V374" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" marker-start="url(#start)"/>
+<rect x="300.2" y="290.2" width="67.6" height="23.5" fill="#fff"/>
+<text x="334" y="309.1" font-size="21" fill="#202d36">заказ,</text>
+<rect x="297.8" y="314.2" width="72.4" height="23.5" fill="#fff"/>
+<text x="334" y="333.1" font-size="21" fill="#202d36">статус</text>
+</g>
+<g id="kitchen-to-gateway">
+<path d="M231 439 H257" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" marker-start="url(#start)"/>
+</g>
+<g id="courier-to-gateway">
+<path d="M222 632 H317 Q335 632 335 614 V504" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" marker-start="url(#start)"/>
+<rect x="294.3" y="523.2" width="79.5" height="23.5" fill="#fff"/>
+<text x="334" y="542.1" font-size="21" fill="#202d36">отклик,</text>
+<rect x="297.7" y="547.2" width="72.5" height="23.5" fill="#fff"/>
+<text x="334" y="566.1" font-size="21" fill="#202d36">забор,</text>
+<rect x="283.5" y="571.2" width="101.0" height="23.5" fill="#fff"/>
+<text x="334" y="590.1" font-size="21" fill="#202d36">вручение</text>
+</g>
+<g id="gateway-to-search">
+<path d="M399 374 V169 Q399 151 417 151 H537" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="433.8" y="139.2" width="64.5" height="23.5" fill="#fff"/>
+<text x="466" y="158.1" font-size="21" fill="#202d36">поиск</text>
+</g>
+<g id="search-to-index">
+<path d="M766 132 Q803 132 803 111 Q803 88 848 88" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+</g>
+<g id="search-to-mask">
+<path d="M766 171 Q803 171 803 199 Q803 227 848 227" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+</g>
+<g id="menu-to-index">
+<path d="M1187 132 Q1130 132 1130 111 Q1130 88 1064 88" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1088.5" y="99.2" width="76.9" height="23.5" fill="#fff"/>
+<text x="1127" y="118.1" font-size="21" fill="#202d36">индекс</text>
+</g>
+<g id="menu-to-mask">
+<path d="M1187 172 Q1130 172 1130 198 Q1130 227 1064 227" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1095.3" y="189.2" width="67.5" height="23.5" fill="#fff"/>
+<text x="1129" y="208.1" font-size="21" fill="#202d36">маска</text>
+</g>
+<g id="gateway-to-core">
+<path d="M462 439 H537" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" marker-start="url(#start)"/>
+</g>
+<g id="core-to-orders">
+<path d="M652 504 V609" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="565.4" y="545.2" width="173.2" height="23.5" fill="#fff"/>
+<text x="652" y="564.1" font-size="21" fill="#202d36">одна транзакция</text>
+</g>
+<g id="orders-to-backup">
+<path d="M764 663 H847" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="778.2" y="651.2" width="55.5" height="23.5" fill="#fff"/>
+<text x="806" y="670.1" font-size="21" fill="#202d36">WAL</text>
+</g>
+<g id="core-to-bus">
+<path d="M767 439 H862" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6" marker-start="url(#start)"/>
+</g>
+<g id="bus-to-menu">
+<path d="M956 390 V342 Q956 323 975 323 H1225 Q1244 323 1244 304 V199" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6"/>
+<rect x="1018.1" y="311.2" width="147.8" height="23.5" fill="#fff"/>
+<text x="1092" y="330.1" font-size="21" fill="#202d36">MenuChanged</text>
+</g>
+<g id="bus-to-payment">
+<path d="M1049 418 H1186" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6" marker-start="url(#start)"/>
+<rect x="1078.9" y="406.2" width="78.3" height="23.5" fill="#fff"/>
+<text x="1118" y="425.1" font-size="21" fill="#202d36">оплата</text>
+</g>
+<g id="payment-to-ledger">
+<path d="M1406 405 H1482" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+</g>
+<g id="payment-to-psp">
+<path d="M1355 354 V284 Q1355 266 1373 266 H1580 V204" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1423.7" y="254.2" width="76.5" height="23.5" fill="#fff"/>
+<text x="1462" y="273.1" font-size="21" fill="#202d36">запрос</text>
+</g>
+<g id="psp-to-payment">
+<path d="M1630 200 V300 Q1630 317 1613 317 H1392 Q1375 317 1375 334 V354" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1387.4" y="305.2" width="231.3" height="23.5" fill="#fff"/>
+<text x="1503" y="324.1" font-size="21" fill="#202d36">уведомление через L7</text>
+</g>
+<g id="bus-to-dispatch">
+<path d="M1049 469 H1102 Q1120 469 1120 487 V645 Q1120 663 1138 663 H1186" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6" marker-start="url(#start)"/>
+<rect x="1055.2" y="534.2" width="129.6" height="23.5" fill="#fff"/>
+<text x="1120" y="553.1" font-size="21" fill="#202d36">назначение,</text>
+<rect x="1086.7" y="558.2" width="66.7" height="23.5" fill="#fff"/>
+<text x="1120" y="577.1" font-size="21" fill="#202d36">забор</text>
+</g>
+<g id="dispatch-to-trips">
+<path d="M1406 663 H1482" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+</g>
+<g id="gateway-to-ingest">
+<path d="M390 504 V820" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="294.3" y="729.2" width="191.3" height="23.5" fill="#fff"/>
+<text x="390" y="748.1" font-size="21" fill="#202d36">GPS каждые 3–5 с</text>
+</g>
+<g id="ingest-to-gps">
+<path d="M469 867 H561" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6"/>
+</g>
+<g id="gps-to-projection">
+<path d="M743 867 H848" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)" stroke-dasharray="8 6"/>
+</g>
+<g id="projection-to-geo">
+<path d="M1064 867 H1186" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1087.1" y="855.2" width="75.9" height="23.5" fill="#fff"/>
+<text x="1125" y="874.1" font-size="21" fill="#202d36">запись</text>
+</g>
+<g id="dispatch-to-geo">
+<path d="M1296 717 V812" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1242.1" y="749.2" width="107.7" height="23.5" fill="#fff"/>
+<text x="1296" y="768.1" font-size="21" fill="#202d36">кто рядом</text>
+</g>
+<g id="sub-to-geo">
+<path d="M1079 1021 H1277 Q1296 1021 1296 1002 V921" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="1148.4" y="1009.2" width="77.2" height="23.5" fill="#fff"/>
+<text x="1187" y="1028.1" font-size="21" fill="#202d36">чтение</text>
+</g>
+<g id="sub-to-map">
+<path d="M833 1021 H749" stroke="#35434b" stroke-width="2.4" fill="none" marker-end="url(#end)"/>
+<rect x="762.1" y="1009.2" width="57.8" height="23.5" fill="#fff"/>
+<text x="791" y="1028.1" font-size="21" fill="#202d36">WSS</text>
+</g>
+<g id="customer">
+<ellipse cx="128" cy="260" rx="95.0" ry="41.0" fill="white" stroke="#202d36" stroke-width="2.4"/>
+<text x="128" y="268.2" font-size="24" fill="#202d36">Клиент</text>
+</g>
+<g id="kitchen">
+<ellipse cx="128" cy="439" rx="102.0" ry="51.5" fill="white" stroke="#202d36" stroke-width="2.4"/>
+<text x="128" y="433.2" font-size="24" fill="#202d36">Ресторан</text>
+<text x="128" y="461.2" font-size="24" fill="#202d36">Меню и заказ</text>
+</g>
+<g id="courier">
+<ellipse cx="128" cy="632" rx="95.0" ry="41.0" fill="white" stroke="#202d36" stroke-width="2.4"/>
+<text x="128" y="640.2" font-size="24" fill="#202d36">Курьер</text>
+</g>
+<g id="gateway">
+<rect x="258.5" y="375.0" width="203" height="128" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="360" y="419.2" font-size="24" fill="#202d36" font-weight="bold">API Gateway</text>
+<text x="360" y="446.5" font-size="22" fill="#202d36">Вход через L7</text>
+<text x="360" y="474.5" font-size="22" fill="#202d36">HTTPS и WSS</text>
+</g>
+<g id="search">
+<rect x="538.0" y="104.0" width="228" height="94" rx="12" fill="#f2f9f7" stroke="#145e56" stroke-width="2.5"/>
+<text x="652" y="145.2" font-size="24" fill="#145e56" font-weight="bold">Catalog Search</text>
+<text x="652" y="172.5" font-size="22" fill="#202d36">Меню и фильтры</text>
+</g>
+<g id="index">
+<path d="M848.5 49.0 C848.5 32.0 1063.5 32.0 1063.5 49.0 V127.0 C1063.5 144.0 848.5 144.0 848.5 127.0 Z M848.5 49.0 C848.5 66.0 1063.5 66.0 1063.5 49.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="956" y="89.5" font-size="22" fill="#202d36" font-weight="bold">OpenSearch</text>
+<text x="956" y="117.5" font-size="22" fill="#202d36">Поиск блюд</text>
+</g>
+<g id="mask">
+<path d="M848.5 188.0 C848.5 171.0 1063.5 171.0 1063.5 188.0 V266.0 C1063.5 283.0 848.5 283.0 848.5 266.0 Z M848.5 188.0 C848.5 205.0 1063.5 205.0 1063.5 188.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="956" y="228.5" font-size="22" fill="#202d36" font-weight="bold">Redis</text>
+<text x="956" y="256.5" font-size="22" fill="#202d36">Стоп-лист</text>
+</g>
+<g id="menu">
+<rect x="1187.0" y="104.0" width="218" height="94" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="1296" y="145.2" font-size="24" fill="#202d36" font-weight="bold">Обработчик</text>
+<text x="1296" y="172.5" font-size="22" fill="#202d36">Версии меню</text>
+</g>
+<g id="core">
+<rect x="538.0" y="375.0" width="228" height="128" rx="12" fill="#f2f9f7" stroke="#145e56" stroke-width="2.5"/>
+<text x="652" y="419.2" font-size="24" fill="#145e56" font-weight="bold">Django Core</text>
+<text x="652" y="446.5" font-size="22" fill="#202d36">Заказ, цена,</text>
+<text x="652" y="474.5" font-size="22" fill="#202d36">меню и баллы</text>
+</g>
+<g id="orders">
+<path d="M541.0 623.0 C541.0 606.0 763.0 606.0 763.0 623.0 V703.0 C763.0 720.0 541.0 720.0 541.0 703.0 Z M541.0 623.0 C541.0 640.0 763.0 640.0 763.0 623.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="652" y="664.5" font-size="22" fill="#202d36" font-weight="bold">PostgreSQL</text>
+<text x="652" y="692.5" font-size="22" fill="#202d36">Заказ и outbox</text>
+</g>
+<g id="backup">
+<path d="M848.5 623.0 C848.5 606.0 1063.5 606.0 1063.5 623.0 V703.0 C1063.5 720.0 848.5 720.0 848.5 703.0 Z M848.5 623.0 C848.5 640.0 1063.5 640.0 1063.5 623.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="956" y="664.5" font-size="22" fill="#202d36" font-weight="bold">Реплика</text>
+<text x="956" y="692.5" font-size="22" fill="#202d36">Резервный ЦОД</text>
+</g>
+<g id="bus">
+<rect x="863.5" y="391.0" width="185" height="96" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="956" y="433.2" font-size="24" fill="#202d36" font-weight="bold">Kafka</text>
+<text x="956" y="460.5" font-size="22" fill="#202d36">Заказы</text>
+</g>
+<g id="payment">
+<rect x="1187.0" y="354.5" width="218" height="101" rx="12" fill="#f2f9f7" stroke="#145e56" stroke-width="2.5"/>
+<text x="1296" y="399.2" font-size="24" fill="#145e56" font-weight="bold">Payment</text>
+<text x="1296" y="426.5" font-size="22" fill="#202d36">Оплата и возвраты</text>
+</g>
+<g id="psp">
+<ellipse cx="1590" cy="151" rx="113.0" ry="51.5" fill="white" stroke="#202d36" stroke-width="2.4"/>
+<text x="1590" y="145.2" font-size="24" fill="#202d36">Банк или</text>
+<text x="1590" y="173.2" font-size="24" fill="#202d36">M-Pesa</text>
+</g>
+<g id="ledger">
+<path d="M1483.0 365.0 C1483.0 348.0 1697.0 348.0 1697.0 365.0 V445.0 C1697.0 462.0 1483.0 462.0 1483.0 445.0 Z M1483.0 365.0 C1483.0 382.0 1697.0 382.0 1697.0 365.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="1590" y="406.5" font-size="22" fill="#202d36" font-weight="bold">PostgreSQL</text>
+<text x="1590" y="434.5" font-size="22" fill="#202d36">Операции</text>
+</g>
+<g id="dispatch">
+<rect x="1187.0" y="610.5" width="218" height="105" rx="12" fill="#f2f9f7" stroke="#145e56" stroke-width="2.5"/>
+<text x="1296" y="657.2" font-size="24" fill="#145e56" font-weight="bold">Matching</text>
+<text x="1296" y="684.5" font-size="22" fill="#202d36">Подбор и выдача</text>
+</g>
+<g id="trips">
+<path d="M1483.0 623.0 C1483.0 606.0 1697.0 606.0 1697.0 623.0 V703.0 C1697.0 720.0 1483.0 720.0 1483.0 703.0 Z M1483.0 623.0 C1483.0 640.0 1697.0 640.0 1697.0 623.0" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="1590" y="664.5" font-size="22" fill="#202d36" font-weight="bold">PostgreSQL</text>
+<text x="1590" y="692.5" font-size="22" fill="#202d36">Рейсы и слоты</text>
+</g>
+<g id="ingest">
+<rect x="251.0" y="821.0" width="218" height="92" rx="12" fill="#f2f9f7" stroke="#145e56" stroke-width="2.5"/>
+<text x="360" y="861.2" font-size="24" fill="#145e56" font-weight="bold">Tracking</text>
+<text x="360" y="888.5" font-size="22" fill="#202d36">Приём GPS</text>
+</g>
+<g id="gps">
+<rect x="562.0" y="821.0" width="180" height="92" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="652" y="861.2" font-size="24" fill="#202d36" font-weight="bold">Kafka GPS</text>
+<text x="652" y="888.5" font-size="22" fill="#202d36">Координаты</text>
+</g>
+<g id="projection">
+<rect x="849.0" y="821.0" width="214" height="92" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="956" y="861.2" font-size="24" fill="#202d36" font-weight="bold">Обработчик</text>
+<text x="956" y="888.5" font-size="22" fill="#202d36">Позиция и ETA</text>
+</g>
+<g id="geo">
+<path d="M1187.0 826.5 C1187.0 809.5 1405.0 809.5 1405.0 826.5 V907.5 C1405.0 924.5 1187.0 924.5 1187.0 907.5 Z M1187.0 826.5 C1187.0 843.5 1405.0 843.5 1405.0 826.5" fill="#fff" stroke="#202d36" stroke-width="2.2"/>
+<text x="1296" y="868.5" font-size="22" fill="#202d36" font-weight="bold">Redis</text>
+<text x="1296" y="896.5" font-size="22" fill="#202d36">Геоданные</text>
+</g>
+<g id="sub">
+<rect x="834.0" y="977.5" width="244" height="87" rx="12" fill="#fff" stroke="#202d36" stroke-width="2.5"/>
+<text x="956" y="1015.2" font-size="24" fill="#202d36" font-weight="bold">Подписки</text>
+<text x="956" y="1042.5" font-size="22" fill="#202d36">Через шлюз</text>
+</g>
+<g id="map">
+<ellipse cx="652" cy="1021" rx="96.0" ry="41.0" fill="white" stroke="#202d36" stroke-width="2.4"/>
+<text x="652" y="1015.2" font-size="24" fill="#202d36">Клиент</text>
+<text x="652" y="1043.2" font-size="24" fill="#202d36">Карта</text>
+</g>
+<text x="513" y="281.5" font-size="22" fill="#202d36" font-weight="bold" text-anchor="start">POST /v1/orders</text>
+<text x="513" y="311.1" font-size="21" fill="#202d36" text-anchor="start">201 — запись на двух площадках</text>
+<text x="513" y="341.1" font-size="21" fill="#202d36" text-anchor="start">202 — проверка по ссылке</text>
+<text x="36" y="725.1" font-size="21" fill="#202d36" text-anchor="start">Отклик курьера</text>
+<text x="36" y="755.1" font-size="21" fill="#202d36" text-anchor="start">и выдача идут</text>
+<text x="36" y="785.1" font-size="21" fill="#202d36" text-anchor="start">через шлюз</text>
+<text x="36" y="815.1" font-size="21" fill="#202d36" text-anchor="start">в Matching.</text>
+<text x="36" y="977.1" font-size="21" fill="#202d36" text-anchor="start">Овал — участник. Цилиндр — база.</text>
+<text x="36" y="1014.1" font-size="21" fill="#202d36" text-anchor="start">Прямоугольник — сервис или брокер.</text>
+<text x="36" y="1051.1" font-size="21" fill="#202d36" text-anchor="start">Стрелка — запрос или передача данных.</text>
+<text x="36" y="1087.8" font-size="20" fill="#202d36" text-anchor="start">Пунктир — сообщение. ↔ Обмен в обе стороны.</text>
+<text x="1430" y="850.1" font-size="21" fill="#202d36" text-anchor="start">Карту видит владелец</text>
+<text x="1430" y="879.1" font-size="21" fill="#202d36" text-anchor="start">заказа. При смене</text>
+<text x="1430" y="908.1" font-size="21" fill="#202d36" text-anchor="start">курьера закрываем</text>
+<text x="1430" y="937.1" font-size="21" fill="#202d36" text-anchor="start">старую подписку.</text>
+<text x="1430" y="994.1" font-size="21" fill="#202d36" text-anchor="start">Координаты идут</text>
+<text x="1430" y="1023.1" font-size="21" fill="#202d36" text-anchor="start">отдельно от заказов</text>
+<text x="1430" y="1052.1" font-size="21" fill="#202d36" text-anchor="start">и платежей.</text>
+</g>
+</svg>

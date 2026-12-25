@@ -111,7 +111,7 @@
 python3 -B docs/capacity/model.py --config docs/capacity/benefits.json --daily 5000000 --json
 ```
 
-Для калибровки берём число замен на резерв (`revisions`), начислений кешбэка и успешных приглашений на заказ (`cashback`, `referrals`), обратных проводок на заказ (`reversals`), долю попыток с одним кодом (`coupon_share`) и долю попаданий в кэш выдачи (`cache_hit`). Сверяем с [правилами промо](https://github.com/dudukav/t-delivery-system-disign/pull/17) и [проверкой наличия](https://github.com/dudukav/t-delivery-system-disign/pull/18).
+Для калибровки берём число замен на резерв (`revisions`), начислений кешбэка и успешных приглашений на заказ (`cashback`, `referrals`), обратных проводок на заказ (`reversals`), долю попыток с одним кодом (`coupon_share`) и долю попаданий в кэш выдачи (`cache_hit`). Сверяем с [правилами промо](../domains/promo-loyalty.md) и [проверкой наличия](../domains/catalog-requirements.md).
 
 ## Как воспроизвести всплеск повторов
 

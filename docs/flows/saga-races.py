@@ -137,6 +137,41 @@ if __name__ == '__main__':
             assert events == 'PrepareAllowed,DispatchRequested'
         print('PASS bank and timer, expired:', expired, 'timer first:', timer_first)
 
+    # Two payment attempts reference the same external transaction on one account.
+    ref = uuid.uuid4().hex
+    results = []
+    for suffix in ('a', 'b'):
+        oid = uuid.uuid4()
+        args = f"'{ref}-{suffix}','{oid}','capture',1000,'RUB'"
+        sql(f"INSERT INTO payment.balances(order_id,currency,due_minor) VALUES ('{oid}','RUB',1000)")
+        sql(f"SELECT payment.reserve('RU','bank',{args},'shop')")
+        results.append(f"payment.receive_result('RU','bank','evt-{ref}-{suffix}',{args},true,'shop','{ref}')")
+    assert race(*results) == ('t', 'f')
+    assert sql(f"SELECT review_reason FROM payment.webhooks WHERE provider_event_id='evt-{ref}-b'") == 'PROVIDER_REFERENCE_CONFLICT'
+    assert sql(f"SELECT capture_pending,captured_minor FROM payment.balances WHERE order_id='{oid}'") == 't|0'
+    print('PASS concurrent bank reference reused by another order')
+
+    # Only the winner can choose a local outcome. Once dispatched, ask Matching.
+    for cancel_first in (True, False):
+        key = uuid.uuid4().hex
+        oid = sql(f"SELECT core.checkout('RU','test','{key}','{key}','hash')")
+        sql(f"SELECT core.advance('{oid}',1,'RESTAURANT_PENDING')")
+        sql(f"SELECT core.start_capture('{oid}',2,75000,clock_timestamp()+interval '5 minutes')")
+        op = sql(f"SELECT operation_id FROM core.capture_waits WHERE order_id='{oid}'")
+        cancel = f"core.cancel_capture('{oid}',3)"
+        bank = f"core.finish_capture('{oid}','{op}','CAPTURED',75000)"
+        if cancel_first:
+            assert race(cancel, bank) == ('CANCELED', 'CANCELED')
+            expected = 'CANCELED|RELEASED|CaptureReconciliationRequested,RefundRequested'
+        else:
+            assert race(bank, cancel, 'P1003')[0] == 'PREPARING'
+            expected = 'PREPARING|USED|PrepareAllowed,DispatchRequested'
+        sql('SELECT ' + bank)
+        assert sql("SELECT status,hold_state,string_agg(payload->>'type',',' ORDER BY stream_seq) "
+                   "FROM core.orders JOIN core.outbox ON stream_id=order_id "
+                   f"WHERE order_id='{oid}' AND stream_seq>3 GROUP BY status,hold_state") == expected
+        print('PASS customer cancellation and bank, cancel first:', cancel_first)
+
     for winner, loser, state in [('CANCEL','START','CANCELED'), ('START','CANCEL','CANCELED'),
                                  ('CANCEL','GRANT','CANCELED'), ('GRANT','CANCEL','GRANTED')]:
         oid = uuid.uuid4()
