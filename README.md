@@ -1,5 +1,7 @@
 # T-Delivery · архитектура доставки еды
 
+**[Открыть интерактивную доску T-Delivery в Unidraw](https://unidraw.io/app/board/6da0790e887616f47f7e?allow_guest=true)**
+
 ## Общая схема
 
 [![T-Delivery в Unidraw. API Gateway передаёт отклик курьера и запросы на выдачу в Matching](docs/architecture/unidraw-overview.jpg)](docs/architecture/unidraw-overview.jpg)
@@ -60,7 +62,12 @@ flowchart TB
 
 ## Заказ с оплатой картой
 
+[![От оформления заказа до вручения](docs/architecture/unidraw-order.jpg)](docs/architecture/unidraw-order.jpg)
+
 На диаграмме последовательности показаны участники и их действия. Запросы приложений проходят через API Gateway. Core, Payment и Matching обмениваются командами и событиями через Kafka. Шлюз и брокер показаны на [общей схеме](#общая-схема).
+
+<details>
+<summary>UML-диаграмма заказа с вариантами оплаты и отмены</summary>
 
 ```mermaid
 sequenceDiagram
@@ -129,13 +136,19 @@ sequenceDiagram
     end
 ```
 
-[Если банк не ответил](docs/flows/order-saga.md#банк-отклонил-оплату-или-не-ответил) · [Если клиент получил 202 вместо номера](docs/architecture/order-walkthrough.md) · [Выдача по QR-коду](docs/domains/logistics.md#как-ресторан-выдаёт-заказ) · [Проверки отмены и повторов](docs/flows/saga-test.sql)
+</details>
+
+[Ошибки и задержки](docs/architecture/unidraw-errors.jpg) · [Если банк не ответил](docs/flows/order-saga.md#банк-отклонил-оплату-или-не-ответил) · [Если клиент получил 202 вместо номера](docs/architecture/order-walkthrough.md) · [Выдача по QR-коду](docs/domains/logistics.md#как-ресторан-выдаёт-заказ) · [Проверки отмены и повторов](docs/flows/saga-test.sql)
 
 ## Как растёт платформа
 
 Начинаем с Django и PostgreSQL в Москве. Заказы, цены и баллы остаются в одной транзакции. Поиск и трекинг выносим в сервисы на FastAPI. Затем каждый рынок получает свою площадку и резерв. Города одной страны используют общую инфраструктуру. [Этапы переезда и отката](docs/operations/reliability.md) · [Выбор стека](docs/adr/004-http-services.md).
 
+[![Инфраструктура одной страны. Основная и резервная площадки, репликация и мониторинг](docs/architecture/unidraw-infrastructure.jpg)](docs/architecture/unidraw-infrastructure.jpg)
+
 При 5 млн заказов в сутки в обед ожидаем 231 заказ/с. Если один заказ занимает место в сумке 15 минут, 50 000 курьеров с тремя местами смогут доставлять в среднем до 167 заказов/с. Поэтому до оплаты проверяем доступность кухни и курьеров по району. [Расчёт и границы модели](docs/capacity/platform.md).
+
+[Нагрузка и условия эксплуатации](docs/architecture/unidraw-capacity.jpg)
 
 ## Где найти детали
 
